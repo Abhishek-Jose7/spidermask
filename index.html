@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Spider-Man PS4 AR Mask & Video Studio</title>
+  <meta name="description" content="Shoot ultra-smooth high definition videos with real-time 3D Spider-Man PS4 face mask tracking, depth perspective, dynamic expressive lenses, and suit switcher.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  
+  <!-- Google Fonts: Rajdhani & Outfit for Marvel Stark-Tech HUD -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="/src/css/main.css">
+  <link rel="stylesheet" href="/src/css/hud.css">
+</head>
+<body>
+  <div id="app" class="app-container">
+    <!-- Raw Camera Video (Processed in WebGL) -->
+    <video id="cameraVideo" playsinline muted autoplay></video>
+
+    <!-- Main 3D WebGL Composite Canvas -->
+    <canvas id="webglCanvas"></canvas>
+
+    <!-- Fullscreen Spider-Sense Animation Overlay -->
+    <div id="spiderSenseOverlay" class="spider-sense-overlay">
+      <div class="sense-arcs">
+        <span class="arc arc-1"></span>
+        <span class="arc arc-2"></span>
+        <span class="arc arc-3"></span>
+      </div>
+    </div>
+
+    <!-- Shutter Flash Overlay -->
+    <div id="flashOverlay" class="flash-overlay"></div>
+
+    <!-- 3-2-1 Snapshot Countdown Overlay -->
+    <div id="countdownOverlay" class="countdown-overlay">
+      <div id="countdownNumber" class="countdown-number">3</div>
+    </div>
+
+    <!-- Marvel Spider-Man PS4 HUD Interface -->
+    <div class="hud-interface">
+      <!-- Top Status Header -->
+      <header class="hud-header">
+        <div class="header-left">
+          <div class="spider-logo-badge">
+            <img src="/favicon.svg" alt="Spider Logo" class="logo-icon">
+          </div>
+          <div class="title-group">
+            <h1 class="hud-title">SPIDER-MAN <span class="accent-text">AR STUDIO</span></h1>
+            <div class="hud-subtitle">STARK-TECH MASK PROTOCOL // PS4</div>
+          </div>
+        </div>
+
+        <div class="header-center">
+          <div id="trackingStatus" class="status-badge searching">SEARCHING FOR PETER PARKER...</div>
+          <div id="recBadge" class="rec-badge">
+            <span class="rec-dot"></span>
+            <span class="rec-text">REC</span>
+            <span id="recTimer" class="rec-timer">00:00</span>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <div id="fpsCounter" class="hud-metric">60 FPS</div>
+          <button id="btnFlipCamera" class="hud-btn" title="Flip Front/Back Camera" aria-label="Flip Camera">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0-4.418-3.582-8-8-8s-8 3.582-8 8v2"/><path d="M4 14c0 4.418 3.582 8 8 8s8-3.582 8-8v-2"/><path d="m8 6-4 4-4-4"/><path d="m16 18 4-4 4 4"/></svg>
+          </button>
+          <button id="btnToggleMirror" class="hud-btn active" title="Toggle Mirror Mode" aria-label="Toggle Mirror">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m14 18 4-4-4-4"/><path d="m10 6-4 4 4 4"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
+          </button>
+          <button id="btnToggleTorch" class="hud-btn" title="Flashlight Torch" aria-label="Toggle Flashlight">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </button>
+          <button id="btnSettings" class="hud-btn" title="Suit Calibration & Adjustments" aria-label="Open Settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Center Reticle Area (Target HUD Grid) -->
+      <div class="hud-center-reticle">
+        <div class="reticle-corner top-left"></div>
+        <div class="reticle-corner top-right"></div>
+        <div class="reticle-corner bottom-left"></div>
+        <div class="reticle-corner bottom-right"></div>
+      </div>
+
+      <!-- Bottom Control Center -->
+      <footer class="hud-footer">
+        <!-- Suit Selector Chips -->
+        <div class="suit-selector-wrapper">
+          <div class="suit-selector-label">SUIT MODULE</div>
+          <div id="suitContainer" class="suit-container">
+            <!-- Rendered by JS -->
+          </div>
+        </div>
+
+        <!-- Main Studio Action Controls -->
+        <div class="action-controls">
+          <!-- Spider Sense Quick Button -->
+          <button id="btnSpiderSense" class="action-btn secondary-action" title="Trigger Spider-Sense (Key: S)" aria-label="Spider-Sense">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4"/><path d="m4.93 4.93 2.83 2.83"/><path d="M2 12h4"/><path d="m4.93 19.07 2.83-2.83"/><path d="M12 22v-4"/><path d="m19.07 19.07-2.83-2.83"/><path d="M22 12h-4"/><path d="m19.07 4.93-2.83 2.83"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>SENSE</span>
+          </button>
+
+          <!-- Big Record Video Button -->
+          <button id="btnRecord" class="record-btn" title="Start/Stop Video Recording (Spacebar)" aria-label="Record Video">
+            <div class="record-btn-inner">
+              <span class="record-shape"></span>
+            </div>
+            <div class="record-pulse-ring"></div>
+          </button>
+
+          <!-- Photo Snapshot Button -->
+          <button id="btnSnapshot" class="action-btn secondary-action" title="Take HD Photo (Key: P)" aria-label="Take Photo">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>PHOTO</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Calibration / Settings Drawer -->
+    <aside id="settingsDrawer" class="settings-drawer">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <h2 class="drawer-title">MASK CALIBRATION</h2>
+          <span class="drawer-subtitle">STARK INTERFACE ADJUSTMENTS</span>
+        </div>
+        <button id="btnCloseSettings" class="close-btn" aria-label="Close Calibration">&times;</button>
+      </div>
+
+      <div class="drawer-body">
+        <div class="slider-group">
+          <div class="slider-header">
+            <label for="sliderScale">Mask Overall Scale</label>
+            <span class="slider-val">Full-Head Fit</span>
+          </div>
+          <input id="sliderScale" type="range" min="0.6" max="2.2" step="0.01" value="1.0">
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header">
+            <label for="sliderOffsetY">Vertical Alignment (Y-Offset)</label>
+            <span class="slider-val">Eye Level</span>
+          </div>
+          <input id="sliderOffsetY" type="range" min="-0.4" max="0.4" step="0.01" value="0.0">
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header">
+            <label for="sliderOffsetZ">Depth Perspective (Z-Offset)</label>
+            <span class="slider-val">Depth</span>
+          </div>
+          <input id="sliderOffsetZ" type="range" min="-0.4" max="0.4" step="0.01" value="0.0">
+        </div>
+
+        <div class="slider-group">
+          <div class="slider-header">
+            <label for="sliderSquint">Eye Squint Responsiveness</label>
+            <span class="slider-val">Sensitivity</span>
+          </div>
+          <input id="sliderSquint" type="range" min="0.5" max="2.5" step="0.05" value="1.2">
+        </div>
+
+        <div class="calibration-actions">
+          <button id="btnResetCalibration" class="hud-action-btn secondary">RESET TO DEFAULT</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Video Playback & Save Modal -->
+    <div id="videoReviewModal" class="review-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <span class="modal-tag">RECORDING COMPLETE</span>
+            <h2 class="modal-title">SPIDER-MAN HD VIDEO CAPTURE</h2>
+          </div>
+          <button id="btnCloseVideoModal" class="close-btn" aria-label="Close Modal">&times;</button>
+        </div>
+
+        <div class="video-preview-wrapper">
+          <video id="reviewVideoPlayer" controls playsinline loop></video>
+        </div>
+
+        <div class="video-metrics-bar">
+          <div class="metric-item">
+            <span class="metric-label">DURATION</span>
+            <span id="statDuration" class="metric-value">00:15</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">FILE SIZE</span>
+            <span id="statSize" class="metric-value">4.2 MB</span>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">QUALITY</span>
+            <span id="statQuality" class="metric-value">1080p 60FPS</span>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="btnRetakeVideo" class="hud-action-btn secondary">RETAKE</button>
+          <button id="btnShareVideo" class="hud-action-btn secondary">SHARE</button>
+          <button id="btnDownloadVideo" class="hud-action-btn primary">SAVE & DOWNLOAD VIDEO</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Photo Preview Modal -->
+    <div id="photoPreviewModal" class="review-modal">
+      <div class="modal-backdrop"></div>
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-group">
+            <span class="modal-tag">SNAPSHOT READY</span>
+            <h2 class="modal-title">HD PHOTO CAPTURE</h2>
+          </div>
+          <button id="btnClosePhotoModal" class="close-btn" aria-label="Close Modal">&times;</button>
+        </div>
+
+        <div class="photo-preview-wrapper">
+          <img id="reviewPhotoImage" src="" alt="Captured Spider-Man Photo">
+        </div>
+
+        <div class="modal-actions">
+          <button id="btnDownloadPhoto" class="hud-action-btn primary">DOWNLOAD PHOTO</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading Overlay with Spider-Themed Spinner -->
+    <div id="loadingOverlay" class="loading-overlay active">
+      <div class="spider-loader">
+        <div class="loader-ring ring-1"></div>
+        <div class="loader-ring ring-2"></div>
+        <img src="/favicon.svg" alt="Loading Spider Logo" class="loader-logo">
+      </div>
+      <div id="loadingText" class="loading-text">Initializing Spider-Man AR Experience...</div>
+      <div class="loading-bar"><div class="bar-fill"></div></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/js/app.js"></script>
+</body>
+</html>
