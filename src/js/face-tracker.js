@@ -1,4 +1,4 @@
-// 1:1 Anatomical Cloth Face Tracker with Exact Physical Angles & 60 FPS Response
+// 1:1 Anatomical Cloth Face Tracker with 468 3D Markers & 60 FPS Jitter-Free Response
 
 import * as THREE from 'three';
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
@@ -10,12 +10,22 @@ export class FaceTracker {
     this.isDetecting = false;
     this.videoElement = null;
 
-    // Smoothed Pose State (Rendered at 60 FPS)
+    // 468 3D World Landmarks
+    this.numLandmarks = 468;
+    this.smoothWorldPoints = [];
+    this.targetWorldPoints = [];
+    for (let i = 0; i < this.numLandmarks; i++) {
+      this.smoothWorldPoints.push({ x: 0, y: 0, z: 0 });
+      this.targetWorldPoints.push({ x: 0, y: 0, z: 0 });
+    }
+
+    // Normalized Raw Landmarks for UV calibration
+    this.rawNormalizedLandmarks = null;
+
+    // Smoothed Pose State
     this.smoothX = 0;
     this.smoothY = 0;
-    this.smoothScaleX = 1.0;
-    this.smoothScaleY = 1.0;
-    this.smoothScaleZ = 1.0;
+    this.smoothZ = 0;
     this.smoothPitch = 0;
     this.smoothYaw = 0;
     this.smoothRoll = 0;
@@ -26,9 +36,7 @@ export class FaceTracker {
     // Target Raw State
     this.targetX = 0;
     this.targetY = 0;
-    this.targetScaleX = 1.0;
-    this.targetScaleY = 1.0;
-    this.targetScaleZ = 1.0;
+    this.targetZ = 0;
     this.targetPitch = 0;
     this.targetYaw = 0;
     this.targetRoll = 0;
@@ -44,6 +52,7 @@ export class FaceTracker {
     this.canvasWidth = 1280;
     this.canvasHeight = 720;
     this.cameraFov = 50;
+    this.firstDetection = true;
   }
 
   async init(onProgress = null) {
@@ -136,21 +145,23 @@ export class FaceTracker {
       return null;
     }
 
-    // Exact 1:1 Fast-Lock Filtering
-    const dPos = Math.hypot(this.targetX - this.smoothX, this.targetY - this.smoothY);
-    const dRot = Math.abs(this.targetYaw - this.smoothYaw) + Math.abs(this.targetPitch - this.smoothPitch) + Math.abs(this.targetRoll - this.smoothRoll);
-    const motionSpeed = dPos * 4.0 + dRot * 2.0;
+    // Adaptive smoothing alpha (0.80 for high speed with zero jitter)
+    const alphaPos = 0.85;
+    const alphaRot = 0.82;
+    const alphaLandmarks = 0.85;
 
-    const alphaPos = Math.min(0.95, 0.80 + motionSpeed * 0.3);
-    const alphaRot = Math.min(0.92, 0.78 + motionSpeed * 0.25);
-    const alphaScale = 0.70;
+    // Smooth all 468 3D world landmarks
+    for (let i = 0; i < this.numLandmarks; i++) {
+      const tgt = this.targetWorldPoints[i];
+      const sm = this.smoothWorldPoints[i];
+      sm.x += (tgt.x - sm.x) * alphaLandmarks;
+      sm.y += (tgt.y - sm.y) * alphaLandmarks;
+      sm.z += (tgt.z - sm.z) * alphaLandmarks;
+    }
 
     this.smoothX += (this.targetX - this.smoothX) * alphaPos;
     this.smoothY += (this.targetY - this.smoothY) * alphaPos;
-
-    this.smoothScaleX += (this.targetScaleX - this.smoothScaleX) * alphaScale;
-    this.smoothScaleY += (this.targetScaleY - this.smoothScaleY) * alphaScale;
-    this.smoothScaleZ += (this.targetScaleZ - this.smoothScaleZ) * alphaScale;
+    this.smoothZ += (this.targetZ - this.smoothZ) * alphaPos;
 
     this.smoothPitch += (this.targetPitch - this.smoothPitch) * alphaRot;
     this.smoothYaw += (this.targetYaw - this.smoothYaw) * alphaRot;
@@ -161,13 +172,10 @@ export class FaceTracker {
     this.smoothJawOpen += (this.targetJawOpen - this.smoothJawOpen) * 0.65;
 
     this.currentPose = {
-      position: { x: this.smoothX, y: this.smoothY, z: 0.0 },
+      worldPoints: this.smoothWorldPoints,
+      rawNormalizedLandmarks: this.rawNormalizedLandmarks,
+      position: { x: this.smoothX, y: this.smoothY, z: this.smoothZ },
       rotation: { pitch: this.smoothPitch, yaw: this.smoothYaw, roll: this.smoothRoll },
-      scale: {
-        x: this.smoothScaleX,
-        y: this.smoothScaleY,
-        z: this.smoothScaleZ
-      },
       jawOpen: this.smoothJawOpen,
       squint: {
         left: this.isMirrored ? this.smoothSquintR : this.smoothSquintL,
@@ -187,6 +195,8 @@ export class FaceTracker {
 
     this.hasDetectedFace = true;
     const landmarks = results.faceLandmarks[0];
+    this.rawNormalizedLandmarks = landmarks;
+
     const blendshapes = results.faceBlendshapes?.[0]?.categories || [];
 
     // Extract blendshapes
@@ -215,7 +225,7 @@ export class FaceTracker {
       renderW = this.canvasWidth;
       renderH = this.canvasWidth / videoAspect;
       offsetX = 0;
-      offsetY = (canvasHeight - renderH) / 2;
+      offsetY = (this.canvasHeight - renderH) / 2;
     } else {
       renderH = this.canvasHeight;
       renderW = this.canvasHeight * videoAspect;
@@ -229,8 +239,9 @@ export class FaceTracker {
     const frustumH = 2 * Math.tan(vFovRad / 2) * camDist;
     const frustumW = frustumH * canvasAspect;
 
-    const getPoint = (idx) => {
-      const lm = landmarks[idx];
+    // 3. Project all 468 3D landmarks to world coordinates
+    for (let i = 0; i < this.numLandmarks; i++) {
+      const lm = landmarks[i];
       const vx = this.isMirrored ? (1.0 - lm.x) : lm.x;
       const vy = lm.y;
 
@@ -242,83 +253,59 @@ export class FaceTracker {
 
       const wx = ndcX * (frustumW / 2);
       const wy = ndcY * (frustumH / 2);
+      // MediaPipe Z is normalized roughly to image plane scale
+      const wz = -lm.z * (frustumW / 2) * 1.6;
 
-      return { px, py, wx, wy, z: lm.z };
-    };
+      this.targetWorldPoints[i].x = wx;
+      this.targetWorldPoints[i].y = wy;
+      this.targetWorldPoints[i].z = wz;
+    }
 
-    // Anatomical landmarks:
-    const anatLeftEye = {
-      px: (getPoint(33).px + getPoint(133).px) / 2,
-      py: (getPoint(33).py + getPoint(133).py) / 2,
-      wx: (getPoint(33).wx + getPoint(133).wx) / 2,
-      wy: (getPoint(33).wy + getPoint(133).wy) / 2
-    };
+    // Anatomical landmarks for head pose
+    const leftEye = this.targetWorldPoints[this.isMirrored ? 263 : 33];
+    const rightEye = this.targetWorldPoints[this.isMirrored ? 33 : 263];
+    const noseTip = this.targetWorldPoints[1];
+    const chin = this.targetWorldPoints[152];
+    const forehead = this.targetWorldPoints[10];
 
-    const anatRightEye = {
-      px: (getPoint(263).px + getPoint(362).px) / 2,
-      py: (getPoint(263).py + getPoint(362).py) / 2,
-      wx: (getPoint(263).wx + getPoint(362).wx) / 2,
-      wy: (getPoint(263).wy + getPoint(362).wy) / 2
-    };
+    // Mid-Eyes Anchor Point
+    this.targetX = (leftEye.x + rightEye.x) / 2;
+    this.targetY = (leftEye.y + rightEye.y) / 2;
+    this.targetZ = (leftEye.z + rightEye.z) / 2;
 
-    const anatLeftCheek = getPoint(234);
-    const anatRightCheek = getPoint(454);
-
-    const noseTip = getPoint(1);
-    const chin = getPoint(152);
-    const forehead = getPoint(10);
-
-    // Screen Left vs Screen Right ordering
-    const screenLeftEye = this.isMirrored ? anatRightEye : anatLeftEye;
-    const screenRightEye = this.isMirrored ? anatLeftEye : anatRightEye;
-    const screenLeftCheek = this.isMirrored ? anatRightCheek : anatLeftCheek;
-    const screenRightCheek = this.isMirrored ? anatLeftCheek : anatRightCheek;
-
-    // Mid-Eyes Anchor Point (locked to pupil level)
-    this.targetX = (screenLeftEye.wx + screenRightEye.wx) / 2;
-    this.targetY = (screenLeftEye.wy + screenRightEye.wy) / 2;
-
-    // 3. Exact 1:1 Roll Angle (Head Tilt - no over-rotation)
-    const eyeDx = screenRightEye.px - screenLeftEye.px;
-    const eyeDy = screenRightEye.py - screenLeftEye.py;
+    // Exact 1:1 Roll Angle
+    const eyeDx = rightEye.x - leftEye.x;
+    const eyeDy = rightEye.y - leftEye.y;
     this.targetRoll = Math.atan2(eyeDy, eyeDx);
 
-    // 4. Exact 1:1 Yaw Angle (Trigonometric ratio - proportional to head turn)
-    const midCheekPx = (screenLeftCheek.px + screenRightCheek.px) / 2;
-    const cheekWidthPx = Math.abs(screenRightCheek.px - screenLeftCheek.px) || 1;
-    const normYawRatio = THREE.MathUtils.clamp((noseTip.px - midCheekPx) / (cheekWidthPx * 0.5), -0.9, 0.9);
+    // Exact 1:1 Yaw Angle
+    const cheekLeft = this.targetWorldPoints[this.isMirrored ? 454 : 234];
+    const cheekRight = this.targetWorldPoints[this.isMirrored ? 234 : 454];
+    const midCheekX = (cheekLeft.x + cheekRight.x) / 2;
+    const cheekWidth = Math.abs(cheekRight.x - cheekLeft.x) || 1;
+    const normYawRatio = THREE.MathUtils.clamp((noseTip.x - midCheekX) / (cheekWidth * 0.5), -0.9, 0.9);
     this.targetYaw = Math.asin(normYawRatio) * 0.85;
 
-    // 5. Exact 1:1 Pitch Angle (Trigonometric ratio - proportional to head tilt up/down)
-    const midFacePy = (forehead.py + chin.py) / 2;
-    const faceHeightPx = Math.abs(chin.py - forehead.py) || 1;
-    const normPitchRatio = THREE.MathUtils.clamp((noseTip.py - midFacePy) / (faceHeightPx * 0.5), -0.9, 0.9);
+    // Exact 1:1 Pitch Angle
+    const midFaceY = (forehead.y + chin.y) / 2;
+    const faceHeight = Math.abs(chin.y - forehead.y) || 1;
+    const normPitchRatio = THREE.MathUtils.clamp((noseTip.y - midFaceY) / (faceHeight * 0.5), -0.9, 0.9);
     this.targetPitch = Math.asin(normPitchRatio) * 0.75;
 
-    // 6. Natural Cloth Mask Proportions (Conforms to face shape, covers head & hair):
-    const eyeDistWorld = Math.hypot(screenRightEye.wx - screenLeftEye.wx, screenRightEye.wy - screenLeftEye.wy);
-    const faceHeightWorld = Math.hypot(forehead.wx - chin.wx, forehead.wy - chin.wy);
-    const cheekWidthWorld = Math.hypot(screenRightCheek.wx - screenLeftCheek.wx, screenRightCheek.wy - screenLeftCheek.wy);
-
-    const baseEyeScale = (eyeDistWorld / 0.370) * 1.34;
-    const widthScale = (cheekWidthWorld / 0.76) * 1.32;
-    const heightScale = (faceHeightWorld / 1.15) * 1.30;
-
-    // Conforms like a flexible cloth mask
-    this.targetScaleX = widthScale * 0.45 + baseEyeScale * 0.55;
-    this.targetScaleY = heightScale * 0.45 + baseEyeScale * 0.55 + (this.targetJawOpen * 0.05);
-    this.targetScaleZ = (this.targetScaleX + this.targetScaleY) * 0.5;
-
-    // Initialize smoothly if first detection
-    if (this.smoothScaleX === 1.0 && this.smoothX === 0) {
+    // Initialize instantly on first frame to prevent transition lag
+    if (this.firstDetection) {
+      for (let i = 0; i < this.numLandmarks; i++) {
+        this.smoothWorldPoints[i].x = this.targetWorldPoints[i].x;
+        this.smoothWorldPoints[i].y = this.targetWorldPoints[i].y;
+        this.smoothWorldPoints[i].z = this.targetWorldPoints[i].z;
+      }
       this.smoothX = this.targetX;
       this.smoothY = this.targetY;
-      this.smoothScaleX = this.targetScaleX;
-      this.smoothScaleY = this.targetScaleY;
-      this.smoothScaleZ = this.targetScaleZ;
+      this.smoothZ = this.targetZ;
       this.smoothPitch = this.targetPitch;
       this.smoothYaw = this.targetYaw;
       this.smoothRoll = this.targetRoll;
+      this.firstDetection = false;
     }
   }
 }

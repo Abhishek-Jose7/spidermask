@@ -65,7 +65,7 @@ export class UIController {
     // Calibration Sliders
     this.sliderScale = document.getElementById('sliderScale');
     this.sliderOffsetY = document.getElementById('sliderOffsetY');
-    this.sliderOffsetZ = document.getElementById('sliderOffsetZ');
+    this.sliderClothDepth = document.getElementById('sliderClothDepth');
     this.sliderSquint = document.getElementById('sliderSquint');
   }
 
@@ -128,8 +128,8 @@ export class UIController {
       this.app.maskRenderer.calibration.offsetY = parseFloat(e.target.value);
     });
 
-    this.sliderOffsetZ?.addEventListener('input', (e) => {
-      this.app.maskRenderer.calibration.offsetZ = parseFloat(e.target.value);
+    this.sliderClothDepth?.addEventListener('input', (e) => {
+      this.app.maskRenderer.calibration.clothDepth = parseFloat(e.target.value);
     });
 
     this.sliderSquint?.addEventListener('input', (e) => {
@@ -144,11 +144,12 @@ export class UIController {
         offsetX: 0.0,
         offsetY: 0.0,
         offsetZ: 0.0,
+        clothDepth: 1.0,
         squintSensitivity: 1.2
       };
       if (this.sliderScale) this.sliderScale.value = 1.0;
       if (this.sliderOffsetY) this.sliderOffsetY.value = 0.0;
-      if (this.sliderOffsetZ) this.sliderOffsetZ.value = 0.0;
+      if (this.sliderClothDepth) this.sliderClothDepth.value = 1.0;
       if (this.sliderSquint) this.sliderSquint.value = 1.2;
     });
 

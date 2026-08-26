@@ -19,6 +19,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@mediapipe/face_mesh": "^0.4.1633559619",
     "@mediapipe/tasks-vision": "^1.0.1",
     "lucide": "^1.34.0",
     "three": "^0.185.1"

@@ -1,7 +1,9 @@
-// High-Performance Three.js Mask Renderer (60 FPS WebGL Rendering)
+// High-Performance Three.js 60 FPS Dynamic Cloth Mask Renderer
+// Renders the Real-Time Face-Fitting Spider-Man Spandex Cloth Mask & 3D Expressive Lenses
 
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { ClothMaskGeometry } from './cloth-mask-geometry.js';
+import { EyeLensMesh } from './eye-lens-mesh.js';
 import { SuitManager } from './suit-manager.js';
 import { audioFX } from './audio-fx.js';
 
@@ -17,12 +19,12 @@ export class MaskRenderer {
     this.videoTexture = null;
     this.videoPlane = null;
 
-    this.model = null;
-    this.maskRoot = null;
-    this.maskInner = null;
-    this.eyeMesh = null;
-    this.webMesh = null;
-    this.headMesh = null;
+    // Dynamic Cloth Mesh System
+    this.maskGroup = null;
+    this.clothGeometry = null;
+    this.clothMaterial = null;
+    this.clothMesh = null;
+    this.eyeLenses = null;
 
     this.suitManager = new SuitManager();
 
@@ -32,10 +34,12 @@ export class MaskRenderer {
       offsetX: 0.0,
       offsetY: 0.0,
       offsetZ: 0.0,
+      clothDepth: 1.0,
       squintSensitivity: 1.2
     };
 
     this.isLoaded = false;
+    this.isMirrored = true;
     this.camZ = 5.0;
     this.fov = 50;
 
@@ -69,56 +73,55 @@ export class MaskRenderer {
     this.renderer.setSize(width, height, false);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-    // 3. Cinematic Studio Lighting (Soft Fabric Response)
+    // 3. Cinematic Studio Lighting (Soft Fabric Specular & Rim Response)
     this.setupLighting();
 
     // 4. Video Background Plane (1:1 with Camera Feed)
     this.setupVideoBackground();
 
-    // 5. Mask Groups
-    this.maskRoot = new THREE.Group();
-    this.maskRoot.name = 'MaskRoot';
-    this.maskRoot.visible = false;
-    this.scene.add(this.maskRoot);
+    // 5. Dynamic Cloth Face Mask Root
+    this.maskGroup = new THREE.Group();
+    this.maskGroup.name = 'ClothMaskRoot';
+    this.maskGroup.visible = false;
+    this.scene.add(this.maskGroup);
 
-    this.maskInner = new THREE.Group();
-    this.maskInner.name = 'MaskInner';
-    this.maskRoot.add(this.maskInner);
+    // 6. Build Dynamic Cloth Face Mesh
+    if (onProgress) onProgress('Synthesizing 468-Point Spandex Cloth Mesh...');
+    this.setupClothMask();
 
-    // 6. Load 3D Spider-Man Mask Model
-    if (onProgress) onProgress('Loading Spider-Man PS4 3D Mask...');
-    await this.loadModel(onProgress);
+    // 7. Apply Initial Suit Theme
+    this.suitManager.applySuit(this.suitManager.currentSuitId, this.clothMaterial, this.eyeLenses);
 
-    if (onProgress) onProgress('Spider-Man Studio Ready (60 FPS)!');
+    if (onProgress) onProgress('Spider-Man Cloth Studio Ready (60 FPS)!');
     this.isLoaded = true;
   }
 
   setupLighting() {
     // Ambient diffuse light
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.8);
     this.scene.add(ambientLight);
 
     // Soft key directional light
-    this.dirLight = new THREE.DirectionalLight(0xfff8f2, 2.2);
+    this.dirLight = new THREE.DirectionalLight(0xfff8f2, 2.4);
     this.dirLight.position.set(1.0, 3.0, 5.0);
     this.scene.add(this.dirLight);
 
     // Soft fill light
-    const fillLight = new THREE.DirectionalLight(0x99bbee, 1.0);
+    const fillLight = new THREE.DirectionalLight(0x99bbee, 1.2);
     fillLight.position.set(-2.5, 0.0, 3.5);
     this.scene.add(fillLight);
 
-    // Subtle edge highlights
-    const rimRed = new THREE.PointLight(0xff1a2a, 2.0, 10);
-    rimRed.position.set(-2.5, 1.5, -0.5);
-    this.scene.add(rimRed);
+    // Dynamic cloth edge highlights
+    this.rimRed = new THREE.PointLight(0xff1a2a, 2.2, 12);
+    this.rimRed.position.set(-3.0, 1.5, 0.5);
+    this.scene.add(this.rimRed);
 
-    const rimBlue = new THREE.PointLight(0x0066ff, 2.0, 10);
-    rimBlue.position.set(2.5, 1.5, -0.5);
-    this.scene.add(rimBlue);
+    this.rimBlue = new THREE.PointLight(0x0066ff, 2.2, 12);
+    this.rimBlue.position.set(3.0, 1.5, 0.5);
+    this.scene.add(this.rimBlue);
   }
 
   setupVideoBackground() {
@@ -138,6 +141,31 @@ export class MaskRenderer {
     this.videoPlane = new THREE.Mesh(planeGeo, planeMat);
     this.videoPlane.position.set(0, 0, -5);
     this.scene.add(this.videoPlane);
+  }
+
+  setupClothMask() {
+    // 1. Dynamic 468-Point Geometry with Cowl Skirt
+    this.clothGeometry = new ClothMaskGeometry();
+
+    // 2. High-Performance PBR MeshPhysicalMaterial with Cloth Sheen
+    this.clothMaterial = new THREE.MeshPhysicalMaterial({
+      roughness: 0.90,
+      metalness: 0.02,
+      sheen: 1.0,
+      sheenColor: new THREE.Color(0xff6666),
+      sheenRoughness: 0.5,
+      side: THREE.DoubleSide,
+      depthTest: true,
+      depthWrite: true
+    });
+
+    this.clothMesh = new THREE.Mesh(this.clothGeometry, this.clothMaterial);
+    this.clothMesh.name = 'SpiderManClothFaceMesh';
+    this.maskGroup.add(this.clothMesh);
+
+    // 3. 3D Expressive Eye Frames & Lenses
+    this.eyeLenses = new EyeLensMesh();
+    this.maskGroup.add(this.eyeLenses.group);
   }
 
   updateVideoPlane() {
@@ -177,117 +205,43 @@ export class MaskRenderer {
     this.videoPlane.scale.set(planeW, planeH, 1);
   }
 
-  async loadModel(onProgress = null) {
-    const loader = new GLTFLoader();
-
-    return new Promise((resolve, reject) => {
-      loader.load(
-        '/models/spiderman.glb',
-        (gltf) => {
-          this.model = gltf.scene;
-
-          this.model.traverse((child) => {
-            if (child.isMesh) {
-              const name = child.name.toUpperCase();
-              if (name.includes('EYE')) this.eyeMesh = child;
-              if (name.includes('WEB')) this.webMesh = child;
-              if (name.includes('HEAD')) this.headMesh = child;
-
-              if (child.material) {
-                child.material.side = THREE.DoubleSide;
-                child.material.depthTest = true;
-                child.material.depthWrite = true;
-              }
-            }
-          });
-
-          // Offset the model so its origin (0,0,0) is at the exact center between the white eye lenses:
-          this.model.position.set(0, -1.22, -0.40);
-
-          this.maskInner.add(this.model);
-          this.suitManager.registerModel(this.model);
-
-          resolve(this.model);
-        },
-        (xhr) => {
-          if (xhr.lengthComputable && onProgress) {
-            const pct = Math.round((xhr.loaded / xhr.total) * 100);
-            onProgress(`Loading Spider-Man Mask (${pct}%)...`);
-          }
-        },
-        (err) => {
-          console.error('Failed to load spiderman.glb:', err);
-          reject(err);
-        }
-      );
-    });
-  }
-
+  /**
+   * Updates the Dynamic Face-Fitting Cloth Mask from real-time 468 3D facial markers.
+   */
   updateMaskPose(poseData) {
-    if (!this.maskRoot || !this.isLoaded) return;
+    if (!this.maskGroup || !this.isLoaded) return;
 
-    if (!poseData) {
-      this.maskRoot.visible = false;
+    if (!poseData || !poseData.worldPoints || poseData.worldPoints.length < 468) {
+      this.maskGroup.visible = false;
       return;
     }
 
-    this.maskRoot.visible = true;
+    this.maskGroup.visible = true;
 
-    // Apply Position
-    const posX = poseData.position.x + this.calibration.offsetX;
-    const posY = poseData.position.y + this.calibration.offsetY;
-    const posZ = poseData.position.z + this.calibration.offsetZ;
-
-    this.maskRoot.position.set(posX, posY, posZ);
-
-    // Apply 3D Rotation (Pitch, Yaw, Roll)
-    this.maskRoot.rotation.set(
-      poseData.rotation.pitch,
-      poseData.rotation.yaw,
-      -poseData.rotation.roll,
-      'YXZ'
+    // 1. Update 468 Deforming Cloth Mesh Vertices & Normals
+    this.clothGeometry.updateVertices(
+      poseData.worldPoints,
+      poseData.rawNormalizedLandmarks,
+      this.calibration.clothDepth
     );
 
-    // Apply Anatomical Cloth Morph Scale (Sx, Sy, Sz)
-    const calScale = this.calibration.scale;
-    let sx = calScale, sy = calScale, sz = calScale;
-    if (poseData.scale && typeof poseData.scale === 'object') {
-      sx = (poseData.scale.x || 1.0) * calScale;
-      sy = (poseData.scale.y || 1.0) * calScale;
-      sz = (poseData.scale.z || 1.0) * calScale;
-    } else if (typeof poseData.scale === 'number') {
-      const u = poseData.scale * calScale;
-      sx = u; sy = u; sz = u;
-    }
-    this.maskRoot.scale.set(sx, sy, sz);
+    // 2. Update 3D Expressive Eye Frames & Lenses
+    this.eyeLenses.update(poseData.worldPoints, poseData.squint, this.isMirrored);
 
-    // Dynamic Lens Animation
-    this.animateEyeLenses(poseData.squint);
-  }
-
-  animateEyeLenses(squint) {
-    if (!this.eyeMesh || !squint) return;
-
-    const sens = this.calibration.squintSensitivity;
-    const avgSquint = Math.min(1.0, (squint.average || 0) * sens);
-
-    const targetScaleY = 1.0 - (avgSquint * 0.35);
-    const curScaleY = this.eyeMesh.scale.y || 1.0;
-    const newScaleY = curScaleY + (targetScaleY - curScaleY) * 0.35;
-
-    this.eyeMesh.scale.y = newScaleY;
-    this.eyeMesh.position.y = 1.22 * (1.0 - newScaleY);
-
-    if (avgSquint > 0.45 && !this.wasSquinting) {
-      this.wasSquinting = true;
-      audioFX.playEyeServo();
-    } else if (avgSquint < 0.2) {
-      this.wasSquinting = false;
+    // 3. Eye Servo Sound Trigger on Squint
+    if (poseData.squint) {
+      const avgSquint = (poseData.squint.average || 0) * this.calibration.squintSensitivity;
+      if (avgSquint > 0.45 && !this.wasSquinting) {
+        this.wasSquinting = true;
+        audioFX.playEyeServo();
+      } else if (avgSquint < 0.20) {
+        this.wasSquinting = false;
+      }
     }
   }
 
   setSuit(suitId) {
-    return this.suitManager.applySuit(suitId);
+    return this.suitManager.applySuit(suitId, this.clothMaterial, this.eyeLenses);
   }
 
   resize(width, height) {

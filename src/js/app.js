@@ -83,6 +83,7 @@ class SpiderManApp {
 
     // 1. Update Tracking Dimensions
     const isMirrored = this.cameraManager.mirrored;
+    this.maskRenderer.isMirrored = isMirrored;
     this.faceTracker.setRenderDimensions(
       this.canvas.width,
       this.canvas.height,
