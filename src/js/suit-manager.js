@@ -1,6 +1,19 @@
-// Spider-Man PS4 Suit Presets, PBR Fabric Materials & GPU Shader Morphs
+// Spider-Man PS4 Suit Presets, PBR Materials & 32-Point GPU Cloth Skinning Shaders
 
 import * as THREE from 'three';
+import { CLOTH_CONTROL_IDS, CLOTH_CONTROL_POINTS } from './pose-solver.js';
+
+const GLB_TO_METERS = 0.206;
+const GLB_OFFSET_Y = -0.226;
+const GLB_OFFSET_Z = -0.046;
+const METERS_TO_GLB = 1.0 / GLB_TO_METERS;
+
+// Canonical eye centers in meters (from EYES/S_OUT geometry transformed by GLB_TO_METERS)
+const CANON_EYE_LEFT = new THREE.Vector3(-0.0494, 0.0260, 0.0537);
+const CANON_EYE_RIGHT = new THREE.Vector3(0.0494, 0.0260, 0.0537);
+
+// Jaw/mouth control indices inside CLOTH_CONTROL_IDS (indices 4, 5 and 20..27)
+const JAW_CTRL_INDICES = new Set([4, 5, 20, 21, 22, 23, 24, 25, 26, 27]);
 
 export const SUIT_PRESETS = {
   classic: {
@@ -167,10 +180,6 @@ function createSpandexBumpTexture() {
   return texture;
 }
 
-/**
- * Generates a neutral grayscale fabric-weave + shading map from the original red mask texture
- * so dark/blue suits keep full fabric micro-detail instead of multiplying with red.
- */
 function createLuminanceMap(sourceTexture) {
   if (!sourceTexture || !sourceTexture.image || typeof document === 'undefined') return null;
   const img = sourceTexture.image;
@@ -185,7 +194,6 @@ function createLuminanceMap(sourceTexture) {
   const imgData = ctx.getImageData(0, 0, w, h);
   const d = imgData.data;
   for (let i = 0; i < d.length; i += 4) {
-    // Boost red channel contribution so fabric pattern stays high-contrast in grayscale
     const lum = Math.min(255, Math.round(d[i] * 1.15 + d[i + 1] * 0.25 + d[i + 2] * 0.10));
     d[i] = lum;
     d[i + 1] = lum;
@@ -202,6 +210,42 @@ function createLuminanceMap(sourceTexture) {
   return tex;
 }
 
+/**
+ * Finds the 4 nearest control landmarks and normalized Gaussian RBF weights for a point in meters.
+ */
+function computeRbf4Weights(px, py, pz) {
+  const bestIdx = [0, 0, 0, 0];
+  const bestD2 = [Infinity, Infinity, Infinity, Infinity];
+
+  for (let c = 0; c < CLOTH_CONTROL_POINTS.length; c++) {
+    const cp = CLOTH_CONTROL_POINTS[c];
+    const dx = px - cp.x;
+    const dy = py - cp.y;
+    const dz = pz - cp.z;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestD2[3]) {
+      let pos = 3;
+      while (pos > 0 && d2 < bestD2[pos - 1]) {
+        bestD2[pos] = bestD2[pos - 1];
+        bestIdx[pos] = bestIdx[pos - 1];
+        pos--;
+      }
+      bestD2[pos] = d2;
+      bestIdx[pos] = c;
+    }
+  }
+
+  const sigma2 = 0.032 * 0.032;
+  const w = [0, 0, 0, 0];
+  let sum = 0;
+  for (let k = 0; k < 4; k++) {
+    w[k] = Math.exp(-bestD2[k] / sigma2) + 1e-5;
+    sum += w[k];
+  }
+  for (let k = 0; k < 4; k++) w[k] /= sum;
+  return { idx: bestIdx, w };
+}
+
 export class SuitManager {
   constructor() {
     this.currentSuitId = 'classic';
@@ -214,9 +258,11 @@ export class SuitManager {
     this.uniforms = {
       uJawOpen: { value: 0.0 },
       uAspectFit: { value: new THREE.Vector2(1.0, 1.0) },
+      uConform: { value: 0.90 },
       uSquintLeft: { value: 0.0 },
       uSquintRight: { value: 0.0 },
-      uBrowRaise: { value: 0.0 }
+      uBrowRaise: { value: 0.0 },
+      uCtrlDelta: { value: CLOTH_CONTROL_IDS.map(() => new THREE.Vector3()) }
     };
   }
 
@@ -230,19 +276,23 @@ export class SuitManager {
       if (!child.isMesh) return;
       const name = child.name.toUpperCase();
 
-      // Clone material per mesh so WEBS, S_OUT, S_INNER never collide on shared GLB materials
       child.material = child.material.clone();
       this.meshes.set(name, child);
+
+      const isEyeAssembly = name === 'S_OUT' || name === 'S_INNER' || name === 'EYES';
+      this.prepareClothSkinning(child.geometry, isEyeAssembly);
 
       if (name === 'HEAD') {
         this.originalHeadMap = child.material.map;
         this.grayscaleHeadMap = createLuminanceMap(this.originalHeadMap);
         child.material = this.upgradeHeadMaterial(child.material);
       } else if (name === 'WEBS') {
-        this.attachClothMorphShader(child.material);
+        this.attachClothMorphShader(child.material, 'WEBS', false);
       } else if (name === 'S_INNER') {
         this.prepareShutterAttribute(child.geometry);
-        this.attachShutterShader(child.material);
+        this.attachClothMorphShader(child.material, 'S_INNER', true);
+      } else if (name === 'S_OUT' || name === 'EYES') {
+        this.attachClothMorphShader(child.material, name, false);
       }
     });
 
@@ -263,47 +313,78 @@ export class SuitManager {
       depthTest: true,
       depthWrite: true
     });
-    this.attachClothMorphShader(mat);
+    this.attachClothMorphShader(mat, 'HEAD', false);
     return mat;
   }
 
   /**
-   * Adds anatomical aspect-fit and natural jaw/chin cloth flex on the GPU.
+   * Precomputes 4-nearest landmark RBF skinning attributes (aCtrlIdx, aCtrlWt) on GLB geometry.
+   * Eye assemblies translate rigidly per socket; HEAD/WEBS smoothly couple at the eye rim to stay sealed.
    */
-  attachClothMorphShader(material) {
-    const uniforms = this.uniforms;
-    material.customProgramCacheKey = () => 'spidey_cloth_morph_v1';
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.uJawOpen = uniforms.uJawOpen;
-      shader.uniforms.uAspectFit = uniforms.uAspectFit;
+  prepareClothSkinning(geometry, isEyeAssembly = false) {
+    const pos = geometry.attributes.position;
+    if (!pos) return;
+    const count = pos.count;
 
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          uniform float uJawOpen;
-          uniform vec2 uAspectFit;`
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          float headMask = smoothstep(0.34, 0.58, transformed.y);
-          transformed.x *= mix(1.0, uAspectFit.x, headMask);
-          transformed.y = 1.15 + (transformed.y - 1.15) * mix(1.0, uAspectFit.y, headMask);
+    const ctrlIdx = new Float32Array(count * 4);
+    const ctrlWt = new Float32Array(count * 4);
 
-          float jawUpper = 1.0 - smoothstep(0.64, 0.98, transformed.y);
-          float jawLower = smoothstep(0.35, 0.56, transformed.y);
-          float jawFront = smoothstep(-0.15, 0.28, transformed.z);
-          float jawWeight = jawUpper * jawLower * jawFront;
-          transformed.y -= uJawOpen * 0.095 * jawWeight;
-          transformed.z -= uJawOpen * 0.025 * jawWeight;`
-        );
-    };
+    const eyeL = computeRbf4Weights(CANON_EYE_LEFT.x, CANON_EYE_LEFT.y, CANON_EYE_LEFT.z);
+    const eyeR = computeRbf4Weights(CANON_EYE_RIGHT.x, CANON_EYE_RIGHT.y, CANON_EYE_RIGHT.z);
+
+    for (let i = 0; i < count; i++) {
+      const gx = pos.getX(i);
+      const gy = pos.getY(i);
+      const gz = pos.getZ(i);
+
+      if (isEyeAssembly) {
+        const ref = gx < 0 ? eyeL : eyeR;
+        for (let k = 0; k < 4; k++) {
+          ctrlIdx[i * 4 + k] = ref.idx[k];
+          ctrlWt[i * 4 + k] = ref.w[k];
+        }
+        continue;
+      }
+
+      const mx = gx * GLB_TO_METERS;
+      const my = gy * GLB_TO_METERS + GLB_OFFSET_Y;
+      const mz = gz * GLB_TO_METERS + GLB_OFFSET_Z;
+
+      // Couple orbital rim vertices on HEAD/WEBS cleanly to the corresponding eye socket center
+      const eyeC = mx < 0 ? CANON_EYE_LEFT : CANON_EYE_RIGHT;
+      let lx = mx;
+      let ly = my;
+      let lz = mz;
+      if (mz > 0.015) {
+        const normEyeR = Math.hypot((mx - eyeC.x) / 0.040, (my - eyeC.y) / 0.044);
+        const eyeBlend = 1.0 - THREE.MathUtils.smoothstep(normEyeR, 0.72, 1.18);
+        if (eyeBlend > 0) {
+          lx = THREE.MathUtils.lerp(mx, eyeC.x, eyeBlend);
+          ly = THREE.MathUtils.lerp(my, eyeC.y, eyeBlend);
+          lz = THREE.MathUtils.lerp(mz, eyeC.z, eyeBlend);
+        }
+      }
+
+      const rbf = computeRbf4Weights(lx, ly, lz);
+
+      // Smooth cranial & neck collar falloff so back skull and collar keep full 3D volume
+      const fZ = THREE.MathUtils.smoothstep(mz, -0.042, 0.015);
+      const fBot = THREE.MathUtils.smoothstep(my, -0.115, -0.078);
+      const fTop = 1.0 - THREE.MathUtils.smoothstep(my, 0.085, 0.125);
+      const falloff = fZ * fBot * fTop;
+
+      for (let k = 0; k < 4; k++) {
+        ctrlIdx[i * 4 + k] = rbf.idx[k];
+        ctrlWt[i * 4 + k] = rbf.w[k] * falloff;
+      }
+    }
+
+    geometry.setAttribute('aCtrlIdx', new THREE.BufferAttribute(ctrlIdx, 4));
+    geometry.setAttribute('aCtrlWt', new THREE.BufferAttribute(ctrlWt, 4));
   }
 
   /**
-   * Computes curved eye-centerline closure targets and lip weights for S_INNER so mechanical
-   * shutter blades glide smoothly across the lens without corner overshoot or gaps.
+   * Computes curved eye-centerline closure targets and lip weights for S_INNER.
    */
   prepareShutterAttribute(geometry) {
     const pos = geometry.attributes.position;
@@ -329,11 +410,11 @@ export class SuitManager {
       if (z > binMaxZ[b]) binMaxZ[b] = z;
     }
 
-    // Smooth bin values across neighboring slices to eliminate bin-step discontinuities
     const smoothArr = (arr, fallback) => {
       const out = new Float32Array(numBins);
       for (let b = 0; b < numBins; b++) {
-        let sum = 0, cnt = 0;
+        let sum = 0;
+        let cnt = 0;
         for (let k = -2; k <= 2; k++) {
           const nb = b + k;
           if (nb >= 0 && nb < numBins && Number.isFinite(arr[nb]) && Math.abs(arr[nb]) < 1e6) {
@@ -349,11 +430,10 @@ export class SuitManager {
     const sMaxY = smoothArr(binMaxY, 1.30);
     const sMaxZ = smoothArr(binMaxZ, 0.50);
 
-    const shutterTarget = new Float32Array(count * 3); // (targetY, targetZ, weight)
+    const shutterTarget = new Float32Array(count * 3);
 
     for (let i = 0; i < count; i++) {
-      const x = pos.getX(i);
-      const ax = Math.abs(x);
+      const ax = Math.abs(pos.getX(i));
       const y = pos.getY(i);
       const z = pos.getZ(i);
       const v = uv.getY(i);
@@ -385,55 +465,110 @@ export class SuitManager {
   }
 
   /**
-   * Animates left & right PS4 mechanical eye shutters independently along the curved lens dome.
+   * Attaches unified GPU vertex-shader morphing (aspect fit, 32-point RBF cloth conforming,
+   * fallback jaw flex when conform is dialed down, and optional S_INNER shutter squint).
    */
-  attachShutterShader(material) {
+  attachClothMorphShader(material, meshTag, hasShutter = false) {
     const uniforms = this.uniforms;
-    material.customProgramCacheKey = () => 'spidey_shutter_morph_v3';
+    const isClothMesh = meshTag === 'HEAD' || meshTag === 'WEBS';
+
+    material.customProgramCacheKey = () => `spidey_cloth_v3_${meshTag}`;
     material.onBeforeCompile = (shader) => {
-      shader.uniforms.uSquintLeft = uniforms.uSquintLeft;
-      shader.uniforms.uSquintRight = uniforms.uSquintRight;
-      shader.uniforms.uBrowRaise = uniforms.uBrowRaise;
+      shader.uniforms.uJawOpen = uniforms.uJawOpen;
       shader.uniforms.uAspectFit = uniforms.uAspectFit;
+      shader.uniforms.uConform = uniforms.uConform;
+      shader.uniforms.uCtrlDelta = uniforms.uCtrlDelta;
+      if (hasShutter) {
+        shader.uniforms.uSquintLeft = uniforms.uSquintLeft;
+        shader.uniforms.uSquintRight = uniforms.uSquintRight;
+        shader.uniforms.uBrowRaise = uniforms.uBrowRaise;
+      }
 
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
-          attribute vec3 aShutterData;
+          attribute vec4 aCtrlIdx;
+          attribute vec4 aCtrlWt;
+          ${hasShutter ? 'attribute vec3 aShutterData;' : ''}
+          uniform float uJawOpen;
+          uniform vec2 uAspectFit;
+          uniform float uConform;
+          uniform vec3 uCtrlDelta[32];
+          ${hasShutter ? `
           uniform float uSquintLeft;
           uniform float uSquintRight;
           uniform float uBrowRaise;
-          uniform vec2 uAspectFit;`
+          ` : ''}`
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-          float side = step(0.0, transformed.x);
-          float squint = clamp(mix(uSquintLeft, uSquintRight, side) - uBrowRaise * 0.12, -0.08, 0.92);
-          float targetY = aShutterData.x;
-          float targetZ = aShutterData.y;
-          float w = aShutterData.z;
+          ${hasShutter ? `
+          float shSide = step(0.0, transformed.x);
+          float shSquint = clamp(mix(uSquintLeft, uSquintRight, shSide) - uBrowRaise * 0.12, -0.08, 0.92);
+          float shW = aShutterData.z;
+          transformed.y = mix(transformed.y, aShutterData.x, shSquint * shW * 0.88);
+          float shZBlend = smoothstep(0.0, 0.4, max(0.0, shSquint)) * shW;
+          transformed.z = mix(transformed.z, aShutterData.y, shZBlend);
+          transformed.x += sign(transformed.x) * 0.008 * shZBlend;
+          ` : ''}
 
-          float amt = squint * w * 0.88;
-          transformed.y = mix(transformed.y, targetY, amt);
-          // Push shutter blade smoothly over the curved lens dome to prevent Z-fighting
-          float zBlend = smoothstep(0.0, 0.4, max(0.0, squint)) * w;
-          transformed.z = mix(transformed.z, targetZ, zBlend);
-          transformed.x += sign(transformed.x) * 0.008 * zBlend;
+          float headMask = ${isClothMesh ? 'smoothstep(0.34, 0.58, transformed.y)' : '1.0'};
+          transformed.x *= mix(1.0, uAspectFit.x, headMask);
+          transformed.y = 1.15 + (transformed.y - 1.15) * mix(1.0, uAspectFit.y, headMask);
 
-          transformed.x *= uAspectFit.x;
-          transformed.y = 1.15 + (transformed.y - 1.15) * uAspectFit.y;`
+          vec3 clothDisp =
+            uCtrlDelta[int(aCtrlIdx.x)] * aCtrlWt.x +
+            uCtrlDelta[int(aCtrlIdx.y)] * aCtrlWt.y +
+            uCtrlDelta[int(aCtrlIdx.z)] * aCtrlWt.z +
+            uCtrlDelta[int(aCtrlIdx.w)] * aCtrlWt.w;
+          transformed += clothDisp * (uConform * ${METERS_TO_GLB.toFixed(6)});
+
+          ${isClothMesh ? `
+          // Blend fallback jaw drop smoothly when Cloth Conform is below 1.0
+          float jawFallback = max(0.0, 1.0 - uConform * 0.90);
+          if (jawFallback > 0.001 && uJawOpen > 0.001) {
+            float jawUpper = 1.0 - smoothstep(0.64, 0.98, transformed.y);
+            float jawLower = smoothstep(0.35, 0.56, transformed.y);
+            float jawFront = smoothstep(-0.15, 0.28, transformed.z);
+            float jawW = jawUpper * jawLower * jawFront * jawFallback;
+            transformed.y -= uJawOpen * 0.085 * jawW;
+            transformed.z -= uJawOpen * 0.022 * jawW;
+          }
+          ` : ''}`
         );
     };
   }
 
-  updateMorphs({ jawOpen = 0, aspectX = 1, aspectY = 1, squintLeft = 0, squintRight = 0, browRaise = 0 }) {
-    this.uniforms.uJawOpen.value = jawOpen;
+  updateMorphs({
+    jawOpen = 0,
+    jawFlex = true,
+    aspectX = 1,
+    aspectY = 1,
+    clothConform = 0.90,
+    ctrlDeltas = null,
+    squintLeft = 0,
+    squintRight = 0,
+    browRaise = 0
+  }) {
+    this.uniforms.uJawOpen.value = jawFlex ? jawOpen : 0.0;
     this.uniforms.uAspectFit.value.set(aspectX, aspectY);
+    this.uniforms.uConform.value = clothConform;
     this.uniforms.uSquintLeft.value = squintLeft;
     this.uniforms.uSquintRight.value = squintRight;
     this.uniforms.uBrowRaise.value = browRaise;
+
+    if (ctrlDeltas) {
+      const targetArr = this.uniforms.uCtrlDelta.value;
+      for (let i = 0; i < targetArr.length; i++) {
+        if (!jawFlex && JAW_CTRL_INDICES.has(i)) {
+          targetArr[i].set(0, 0, 0);
+        } else {
+          targetArr[i].copy(ctrlDeltas[i]);
+        }
+      }
+    }
   }
 
   applySuit(suitId) {

@@ -66,12 +66,14 @@ export class UIController {
     this.sliderScale = document.getElementById('sliderScale');
     this.sliderOffsetY = document.getElementById('sliderOffsetY');
     this.sliderOffsetZ = document.getElementById('sliderOffsetZ');
+    this.sliderClothConform = document.getElementById('sliderClothConform');
     this.sliderFov = document.getElementById('sliderFov');
     this.sliderSquint = document.getElementById('sliderSquint');
 
     this.valScale = document.getElementById('valScale');
     this.valOffsetY = document.getElementById('valOffsetY');
     this.valOffsetZ = document.getElementById('valOffsetZ');
+    this.valClothConform = document.getElementById('valClothConform');
     this.valFov = document.getElementById('valFov');
     this.valSquint = document.getElementById('valSquint');
 
@@ -152,6 +154,12 @@ export class UIController {
       const v = parseFloat(e.target.value);
       this.app.maskRenderer.calibration.offsetZ = v;
       if (this.valOffsetZ) this.valOffsetZ.textContent = v.toFixed(2);
+    });
+
+    this.sliderClothConform?.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.clothConform = v;
+      if (this.valClothConform) this.valClothConform.textContent = `${Math.round(v * 100)}%`;
     });
 
     this.sliderFov?.addEventListener('input', (e) => {
@@ -242,6 +250,7 @@ export class UIController {
       offsetX: 0.0,
       offsetY: 0.0,
       offsetZ: 0.0,
+      clothConform: 0.90,
       squintSensitivity: 1.15,
       jawFlex: true
     };
@@ -250,12 +259,14 @@ export class UIController {
     if (this.sliderScale) this.sliderScale.value = '1.00';
     if (this.sliderOffsetY) this.sliderOffsetY.value = '0.00';
     if (this.sliderOffsetZ) this.sliderOffsetZ.value = '0.00';
+    if (this.sliderClothConform) this.sliderClothConform.value = '0.90';
     if (this.sliderFov) this.sliderFov.value = '52';
     if (this.sliderSquint) this.sliderSquint.value = '1.15';
 
     if (this.valScale) this.valScale.textContent = '100%';
     if (this.valOffsetY) this.valOffsetY.textContent = '0.00';
     if (this.valOffsetZ) this.valOffsetZ.textContent = '0.00';
+    if (this.valClothConform) this.valClothConform.textContent = '90%';
     if (this.valFov) this.valFov.textContent = '52°';
     if (this.valSquint) this.valSquint.textContent = '1.15x';
     if (this.toggleJawFlex) this.toggleJawFlex.checked = true;
@@ -371,7 +382,7 @@ export class UIController {
     this.lastRecordedData = data;
     if (this.reviewVideoPlayer) {
       this.reviewVideoPlayer.src = data.url;
-      this.reviewVideoPlayer.play().catch(() => {});
+      this.reviewVideoPlayer.play().catch(() => { });
     }
     if (this.statDuration) this.statDuration.textContent = data.formattedDuration;
     if (this.statSize) this.statSize.textContent = `${data.sizeMB} MB`;

@@ -1,13 +1,16 @@
 // Real-Time 6-DoF Metric Face Tracker with One-Euro Adaptive Filtering
-// Solves exact camera-space 3D pose, bilateral mirror symmetry, and expressive blendshapes.
+// Solves exact camera-space 3D pose, bilateral mirror symmetry, and 32-point cloth contours.
 
 import * as THREE from 'three';
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import {
   RIGID_ANCHOR_INDICES,
+  CLOTH_CONTROL_IDS,
   solvePerspectivePose,
   mirrorPoseX,
-  measureFaceAspect
+  measureFaceAspect,
+  computeControlDeltas,
+  mirrorControlDeltas
 } from './pose-solver.js';
 
 /**
@@ -92,6 +95,11 @@ export class FaceTracker {
     this.targetAspectY = 1.0;
     this.smoothAspectX = 1.0;
     this.smoothAspectY = 1.0;
+
+    // 32-Point Local Cloth Contours (raw & smoothed + mirrored output buffers)
+    this.targetCtrlDeltas = CLOTH_CONTROL_IDS.map(() => new THREE.Vector3());
+    this.smoothCtrlDeltas = CLOTH_CONTROL_IDS.map(() => new THREE.Vector3());
+    this.outCtrlDeltas = CLOTH_CONTROL_IDS.map(() => new THREE.Vector3());
 
     // Expressive Facial Blendshapes (subject anatomical left/right)
     this.targetSquintSubjL = 0;
@@ -238,7 +246,7 @@ export class FaceTracker {
     const landmarks = results.faceLandmarks[0];
     const blendshapes = results.faceBlendshapes?.[0]?.categories || [];
 
-    // 1. Extract Expressive Blendshapes
+    // 1. Expressive Blendshapes
     let blinkL = 0, blinkR = 0, squintL = 0, squintR = 0, jawOpen = 0, browInnerUp = 0;
     for (let i = 0; i < blendshapes.length; i++) {
       const b = blendshapes[i];
@@ -250,7 +258,6 @@ export class FaceTracker {
       else if (b.categoryName === 'browInnerUp') browInnerUp = b.score;
     }
 
-    // Geometric Eye Aspect Ratio (EAR) reinforcement
     const ear = (topIdx, botIdx, inIdx, outIdx) => {
       const h = Math.hypot(landmarks[topIdx].x - landmarks[botIdx].x, landmarks[topIdx].y - landmarks[botIdx].y);
       const w = Math.hypot(landmarks[outIdx].x - landmarks[inIdx].x, landmarks[outIdx].y - landmarks[inIdx].y) || 1;
@@ -266,7 +273,7 @@ export class FaceTracker {
     this.targetBrowRaise = THREE.MathUtils.clamp(browInnerUp, 0, 1);
     this.targetJawOpen = THREE.MathUtils.clamp(jawOpen, 0, 1);
 
-    // 2. Build camera rays in RAW un-mirrored coordinates (preserves SO(3) handedness)
+    // 2. Solve rigid 6-DoF Pose in raw un-mirrored camera space
     const toRay = this.createRayProjector();
     const rays = RIGID_ANCHOR_INDICES.map((id) => toRay(landmarks[id].x, landmarks[id].y));
 
@@ -284,12 +291,21 @@ export class FaceTracker {
     this.targetPos.copy(solved.translation);
     this.targetQuat.copy(solved.rotation);
 
-    // 3. Measure anatomical width/height fit only when jaw is neutral
+    // 3. Measure anatomical width/height fit when jaw is neutral
     if (this.targetJawOpen < 0.08) {
       const fit = measureFaceAspect(landmarks, solved, toRay);
       this.targetAspectX = fit.aspectX;
       this.targetAspectY = fit.aspectY;
     }
+
+    // 4. Compute 32-point residual 3D facial contours in local head space
+    computeControlDeltas(
+      landmarks,
+      solved,
+      toRay,
+      { x: this.smoothAspectX, y: this.smoothAspectY },
+      this.targetCtrlDeltas
+    );
 
     if (this.firstDetection) {
       this.smoothPos.copy(this.targetPos);
@@ -299,6 +315,9 @@ export class FaceTracker {
       this.filterZ.filter(this.targetPos.z, timestampMs);
       this.smoothAspectX = this.targetAspectX;
       this.smoothAspectY = this.targetAspectY;
+      for (let i = 0; i < this.smoothCtrlDeltas.length; i++) {
+        this.smoothCtrlDeltas[i].copy(this.targetCtrlDeltas[i]);
+      }
       this.smoothSquintSubjL = this.targetSquintSubjL;
       this.smoothSquintSubjR = this.targetSquintSubjR;
       this.smoothBrowRaise = this.targetBrowRaise;
@@ -330,19 +349,25 @@ export class FaceTracker {
     const rotAlpha = THREE.MathUtils.clamp(0.28 + angSpeed * 0.22, 0.28, 0.92);
     this.smoothQuat.slerp(this.targetQuat, rotAlpha);
 
-    // 3. Slow anatomical aspect smoothing & expressive blendshape smoothing
+    // 3. Smooth aspect fit, 32-point cloth contours & expressive blendshapes
     this.smoothAspectX += (this.targetAspectX - this.smoothAspectX) * 0.08;
     this.smoothAspectY += (this.targetAspectY - this.smoothAspectY) * 0.08;
+
+    for (let i = 0; i < this.smoothCtrlDeltas.length; i++) {
+      this.smoothCtrlDeltas[i].lerp(this.targetCtrlDeltas[i], 0.42);
+    }
 
     this.smoothSquintSubjL += (this.targetSquintSubjL - this.smoothSquintSubjL) * 0.45;
     this.smoothSquintSubjR += (this.targetSquintSubjR - this.smoothSquintSubjR) * 0.45;
     this.smoothBrowRaise += (this.targetBrowRaise - this.smoothBrowRaise) * 0.35;
     this.smoothJawOpen += (this.targetJawOpen - this.smoothJawOpen) * 0.50;
 
-    // 4. Exact mirror symmetry transformation (reflect across YZ plane when mirrored)
+    // 4. Exact mirror symmetry transformations (pose + 32-point deltas + eye squint)
     const outPose = this.isMirrored
       ? mirrorPoseX(this.smoothPos, this.smoothQuat)
       : { translation: this.smoothPos.clone(), rotation: this.smoothQuat.clone() };
+
+    mirrorControlDeltas(this.smoothCtrlDeltas, this.isMirrored, this.outCtrlDeltas);
 
     const screenLeftSquint = this.isMirrored ? this.smoothSquintSubjL : this.smoothSquintSubjR;
     const screenRightSquint = this.isMirrored ? this.smoothSquintSubjR : this.smoothSquintSubjL;
@@ -355,6 +380,7 @@ export class FaceTracker {
         x: this.smoothAspectX,
         y: this.smoothAspectY
       },
+      ctrlDeltas: this.outCtrlDeltas,
       jawOpen: this.smoothJawOpen,
       browRaise: this.smoothBrowRaise,
       squint: {

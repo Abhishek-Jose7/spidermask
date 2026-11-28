@@ -35,6 +35,7 @@ export class MaskRenderer {
       offsetX: 0.0,
       offsetY: 0.0,
       offsetZ: 0.0,
+      clothConform: 0.90,
       squintSensitivity: 1.15,
       jawFlex: true
     };
@@ -177,9 +178,6 @@ export class MaskRenderer {
           this.maskInner.add(this.model);
           this.suitManager.registerModel(this.model);
 
-          // Apply aspect fit to S_OUT & EYES too so shutters stay 100% flush with HEAD
-          this.attachEyeBaseFitShader();
-
           resolve(this.model);
         },
         (xhr) => {
@@ -194,26 +192,6 @@ export class MaskRenderer {
         }
       );
     });
-  }
-
-  attachEyeBaseFitShader() {
-    const uniforms = this.suitManager.uniforms;
-    for (const name of ['S_OUT', 'EYES']) {
-      const mesh = this.suitManager.meshes.get(name);
-      if (!mesh || !mesh.material) continue;
-      mesh.material.customProgramCacheKey = () => `spidey_eyebase_${name}_v3`;
-      mesh.material.onBeforeCompile = (shader) => {
-        shader.uniforms.uAspectFit = uniforms.uAspectFit;
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nuniform vec2 uAspectFit;')
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-            transformed.x *= uAspectFit.x;
-            transformed.y = 1.15 + (transformed.y - 1.15) * uAspectFit.y;`
-          );
-      };
-    }
   }
 
   updateVideoPlane() {
@@ -334,9 +312,12 @@ export class MaskRenderer {
     const sqR = poseData.squint ? Math.min(1.0, poseData.squint.screenRight * sens) : 0;
 
     this.suitManager.updateMorphs({
-      jawOpen: this.calibration.jawFlex ? (poseData.jawOpen || 0) : 0,
+      jawOpen: poseData.jawOpen || 0,
+      jawFlex: this.calibration.jawFlex,
       aspectX: poseData.aspectFit?.x || 1.0,
       aspectY: poseData.aspectFit?.y || 1.0,
+      clothConform: this.calibration.clothConform,
+      ctrlDeltas: poseData.ctrlDeltas || null,
       squintLeft: sqL,
       squintRight: sqR,
       browRaise: poseData.browRaise || 0

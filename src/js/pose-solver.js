@@ -1,4 +1,4 @@
-// High-Precision 6-DoF Perspective Pose Solver (Iterative Perspective Kabsch / POSIT)
+// High-Precision 6-DoF Perspective Pose Solver & 32-Point 3D Landmark Cloth Fitting
 // Aligns canonical 3D metric face coordinates (meters) directly to Three.js camera rays.
 
 import * as THREE from 'three';
@@ -17,29 +17,43 @@ export const CANONICAL_FACE_METERS = {
   14: [0.0, -0.045424, 0.054048],
   33: [-0.044459, 0.02664, 0.031734],
   50: [-0.047655, -0.007016, 0.035346],
+  61: [-0.024562, -0.043426, 0.042839],
   70: [-0.05721, 0.042546, 0.028309],
   93: [-0.075422, -0.010493, -0.024313],
+  105: [-0.039866, 0.051095, 0.044663],
   107: [-0.013956, 0.05012, 0.05316],
   109: [-0.018914, 0.082364, 0.04275],
   127: [-0.077431, 0.02365, -0.020052],
+  129: [-0.017858, -0.009783, 0.048505],
+  132: [-0.072709, -0.028909, -0.022525],
   133: [-0.018564, 0.025852, 0.037579],
   145: [-0.031772, 0.022943, 0.037757],
+  149: [-0.032107, -0.085333, 0.02802],
   152: [0.0, -0.094034, 0.042645],
   159: [-0.031772, 0.029641, 0.03877],
   168: [0.0, 0.03271, 0.05236],
+  172: [-0.059405, -0.062236, -0.006315],
   195: [0.0, 0.010594, 0.067746],
   197: [0.0, 0.017284, 0.063168],
+  205: [-0.038329, -0.015373, 0.041377],
   234: [-0.076642, 0.006731, -0.024359],
   263: [0.044459, 0.02664, 0.031734],
   280: [0.047655, -0.007016, 0.035346],
+  291: [0.024562, -0.043426, 0.042839],
   300: [0.05721, 0.042546, 0.028309],
   323: [0.075422, -0.010493, -0.024313],
+  334: [0.039866, 0.051095, 0.044663],
   336: [0.013956, 0.05012, 0.05316],
   338: [0.018914, 0.082364, 0.04275],
   356: [0.077431, 0.02365, -0.020052],
+  358: [0.017858, -0.009783, 0.048505],
+  361: [0.072709, -0.028909, -0.022525],
   362: [0.018564, 0.025852, 0.037579],
   374: [0.031772, 0.022943, 0.037757],
+  378: [0.032107, -0.085333, 0.02802],
   386: [0.031772, 0.029641, 0.03877],
+  397: [0.059405, -0.062236, -0.006315],
+  425: [0.038329, -0.015373, 0.041377],
   454: [0.076642, 0.006731, -0.024359]
 };
 
@@ -51,7 +65,6 @@ export const RIGID_ANCHOR_INDICES = [
   234, 454, 127, 356, 93, 323, 50, 280
 ];
 
-// Anchor weights: prioritize rigid orbital/nasal bridge and temple points
 const ANCHOR_WEIGHTS = RIGID_ANCHOR_INDICES.map((id) => {
   if (id === 168 || id === 6 || id === 33 || id === 263 || id === 133 || id === 362) return 1.6;
   if (id === 234 || id === 454 || id === 127 || id === 356) return 1.25;
@@ -62,6 +75,31 @@ export const RIGID_CANONICAL_POINTS = RIGID_ANCHOR_INDICES.map((id) => {
   const [x, y, z] = CANONICAL_FACE_METERS[id];
   return new THREE.Vector3(x, y, z);
 });
+
+// 32 bilaterally symmetric control landmarks driving GPU cloth conforming
+// First 6 are midline (x=0), followed by 13 left/right symmetric pairs
+export const CLOTH_CONTROL_IDS = [
+  10, 9, 6, 1, 13, 152,
+  109, 338, 105, 334, 70, 300,
+  127, 356, 234, 454, 93, 323,
+  50, 280, 132, 361, 172, 397,
+  149, 378, 61, 291, 205, 425,
+  129, 358
+];
+
+export const CLOTH_CONTROL_POINTS = CLOTH_CONTROL_IDS.map((id) => {
+  const [x, y, z] = CANONICAL_FACE_METERS[id];
+  return new THREE.Vector3(x, y, z);
+});
+
+// Bilateral mirror partner indices inside CLOTH_CONTROL_IDS
+export const CLOTH_MIRROR_MAP = CLOTH_CONTROL_IDS.map((_, idx) => {
+  if (idx < 6) return idx;
+  return idx % 2 === 0 ? idx + 1 : idx - 1;
+});
+
+// Jaw/mouth-sensitive control point flags (zeroed dynamically when Jaw Cloth Flex is disabled)
+const JAW_SENSITIVE_IDS = new Set([13, 152, 149, 378, 172, 397, 61, 291]);
 
 function det3(M) {
   return (
@@ -186,7 +224,6 @@ export function solveKabsch(pointsA, pointsB, weights = null) {
   const scale = Math.sqrt(varB / varA);
   const { U, V } = svd3x3(H);
 
-  // Enforce right-handed SO(3) rotation: R = V * diag(1, 1, d) * U^T
   const d = (det3(V) * det3(U)) < 0 ? -1 : 1;
   const R = new THREE.Matrix4().set(
     V[0][0] * U[0][0] + V[0][1] * U[0][1] + V[0][2] * U[0][2] * d,
@@ -207,14 +244,11 @@ export function solveKabsch(pointsA, pointsB, weights = null) {
   return { translation, rotation, scale };
 }
 
-// Pre-allocated scratch buffers for zero-GC 60fps pose solving
 const _ptsB = RIGID_CANONICAL_POINTS.map(() => new THREE.Vector3());
 const _pCam = new THREE.Vector3();
 
 /**
  * Iterative Perspective Kabsch (POSIT) 6-DoF Pose Solver.
- * Solves exact metric translation (meters, camera at origin looking -Z) and SO(3) rotation
- * so canonical face points project directly along the observed camera rays.
  */
 export function solvePerspectivePose(rays, mpRelZ = null, prevPose = null, iterations = 10) {
   const N = RIGID_CANONICAL_POINTS.length;
@@ -271,7 +305,6 @@ export function solvePerspectivePose(rays, mpRelZ = null, prevPose = null, itera
 
 /**
  * Reflects a camera-space 6-DoF pose across the YZ plane (X -> -X) for mirror mode.
- * Preserves right-handed SO(3) rotation determinant (+1) with zero negative mesh scaling.
  */
 export function mirrorPoseX(translation, rotation) {
   return {
@@ -281,8 +314,7 @@ export function mirrorPoseX(translation, rotation) {
 }
 
 /**
- * Measures distance-invariant facial aspect ratio (width/height) in local head coordinates
- * so the mask conforms naturally to narrow or wide faces without affecting Z distance.
+ * Measures distance-invariant facial aspect ratio (width/height) in local head coordinates.
  */
 export function measureFaceAspect(landmarks, pose, toRayFn) {
   if (!landmarks || landmarks.length < 468 || !pose) {
@@ -317,4 +349,89 @@ export function measureFaceAspect(landmarks, pose, toRayFn) {
     aspectX: THREE.MathUtils.clamp(sq, 0.90, 1.12),
     aspectY: THREE.MathUtils.clamp(1.0 / sq, 0.90, 1.12)
   };
+}
+
+const _invRot = new THREE.Quaternion();
+const _fittedPt = new THREE.Vector3();
+const _pRigidCam = new THREE.Vector3();
+const _pObsCam = new THREE.Vector3();
+
+/**
+ * Computes per-control-landmark local 3D deformation offsets (meters) relative to the
+ * aspect-fitted canonical head model, capturing individual face contours and expressions.
+ */
+export function computeControlDeltas(landmarks, pose, toRayFn, aspectFit, outDeltas) {
+  if (!landmarks || landmarks.length < 468 || !pose) return;
+
+  _invRot.copy(pose.rotation).invert();
+  const ax = aspectFit?.x || 1.0;
+  const ay = aspectFit?.y || 1.0;
+
+  // Calibrate MediaPipe lm.z scale to meters dynamically against rotated rigid skull anchors
+  let varCanonicalZ = 0;
+  let varLmZ = 0;
+  let meanCamZ = 0;
+  let meanLmZ = 0;
+  const Nrigid = RIGID_ANCHOR_INDICES.length;
+  for (let i = 0; i < Nrigid; i++) {
+    const id = RIGID_ANCHOR_INDICES[i];
+    _pRigidCam.copy(RIGID_CANONICAL_POINTS[i]).applyQuaternion(pose.rotation);
+    meanCamZ += _pRigidCam.z;
+    meanLmZ += landmarks[id].z;
+  }
+  meanCamZ /= Nrigid;
+  meanLmZ /= Nrigid;
+
+  for (let i = 0; i < Nrigid; i++) {
+    const id = RIGID_ANCHOR_INDICES[i];
+    _pRigidCam.copy(RIGID_CANONICAL_POINTS[i]).applyQuaternion(pose.rotation);
+    const dzc = _pRigidCam.z - meanCamZ;
+    const dzl = landmarks[id].z - meanLmZ;
+    varCanonicalZ += dzc * dzc;
+    varLmZ += dzl * dzl;
+  }
+  const zMetersPerUnit = varLmZ > 1e-8 ? Math.sqrt(varCanonicalZ / varLmZ) : 0.0;
+
+  for (let i = 0; i < CLOTH_CONTROL_IDS.length; i++) {
+    const id = CLOTH_CONTROL_IDS[i];
+    const lm = landmarks[id];
+    const ray = toRayFn(lm.x, lm.y);
+
+    // Canonical anchor after global aspect fit
+    const canon = CLOTH_CONTROL_POINTS[i];
+    _fittedPt.set(canon.x * ax, canon.y * ay, canon.z);
+
+    // Rigid expected position in camera space
+    _pRigidCam.copy(_fittedPt).applyQuaternion(pose.rotation).add(pose.translation);
+
+    // Blend subtle relative Z contour from MediaPipe lm.z (clamped safely)
+    const obsRelCamZ = -(lm.z - meanLmZ) * zMetersPerUnit;
+    const expectedRelCamZ = _pRigidCam.z - pose.translation.z - meanCamZ;
+    const dzCam = THREE.MathUtils.clamp((obsRelCamZ - expectedRelCamZ) * 0.55, -0.015, 0.015);
+    const dObs = Math.max(0.10, -(_pRigidCam.z + dzCam));
+
+    _pObsCam.set(ray.x * dObs, ray.y * dObs, -dObs);
+    _pObsCam.sub(pose.translation).applyQuaternion(_invRot);
+
+    const dx = THREE.MathUtils.clamp(_pObsCam.x - _fittedPt.x, -0.024, 0.024);
+    const maxDown = JAW_SENSITIVE_IDS.has(id) ? -0.038 : -0.022;
+    const dy = THREE.MathUtils.clamp(_pObsCam.y - _fittedPt.y, maxDown, 0.022);
+    const dz = THREE.MathUtils.clamp(_pObsCam.z - _fittedPt.z, -0.016, 0.016);
+
+    outDeltas[i].set(dx, dy, dz);
+  }
+}
+
+/**
+ * Mirrors local cloth control deltas across the YZ plane (X -> -X) so mirrored view stays exact.
+ */
+export function mirrorControlDeltas(rawDeltas, isMirrored, outDeltas) {
+  for (let i = 0; i < CLOTH_CONTROL_IDS.length; i++) {
+    if (isMirrored) {
+      const m = rawDeltas[CLOTH_MIRROR_MAP[i]];
+      outDeltas[i].set(-m.x, m.y, m.z);
+    } else {
+      outDeltas[i].copy(rawDeltas[i]);
+    }
+  }
 }
