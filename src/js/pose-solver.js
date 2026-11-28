@@ -1,44 +1,98 @@
-// High-Precision 3D Kabsch-Umeyama Rigid Pose Solver for 3D Face Alignment
+// High-Precision 6-DoF Perspective Pose Solver (Iterative Perspective Kabsch / POSIT)
+// Aligns canonical 3D metric face coordinates (meters) directly to Three.js camera rays.
 
 import * as THREE from 'three';
 
-// 3D Canonical Feature Points for spiderman.glb (in model space)
-export const MODEL_CANONICAL_POINTS = {
-  noseTip: new THREE.Vector3(0.0, 1.051, 0.609),
-  noseBridge: new THREE.Vector3(0.0, 1.210, 0.360),
-  chin: new THREE.Vector3(0.0, 0.326, 0.117),
-  forehead: new THREE.Vector3(0.0, 1.785, -0.054),
-  leftEye: new THREE.Vector3(-0.185, 1.210, 0.380),
-  rightEye: new THREE.Vector3(0.185, 1.210, 0.380),
-  leftEar: new THREE.Vector3(-0.397, 1.050, -0.100),
-  rightEar: new THREE.Vector3(0.398, 1.050, -0.100),
-  mouth: new THREE.Vector3(0.0, 0.680, 0.420)
+/**
+ * Exact MediaPipe canonical 3D face landmarks converted from centimeters to meters.
+ * Extracted from face_landmarker.task geometry_pipeline_metadata (bilaterally symmetric).
+ */
+export const CANONICAL_FACE_METERS = {
+  1: [0.0, -0.011269, 0.074756],
+  4: [0.0, -0.004632, 0.075866],
+  6: [0.0, 0.024733, 0.057886],
+  9: [0.0, 0.04886, 0.053853],
+  10: [0.0, 0.082618, 0.044815],
+  13: [0.0, -0.039944, 0.052195],
+  14: [0.0, -0.045424, 0.054048],
+  33: [-0.044459, 0.02664, 0.031734],
+  50: [-0.047655, -0.007016, 0.035346],
+  70: [-0.05721, 0.042546, 0.028309],
+  93: [-0.075422, -0.010493, -0.024313],
+  107: [-0.013956, 0.05012, 0.05316],
+  109: [-0.018914, 0.082364, 0.04275],
+  127: [-0.077431, 0.02365, -0.020052],
+  133: [-0.018564, 0.025852, 0.037579],
+  145: [-0.031772, 0.022943, 0.037757],
+  152: [0.0, -0.094034, 0.042645],
+  159: [-0.031772, 0.029641, 0.03877],
+  168: [0.0, 0.03271, 0.05236],
+  195: [0.0, 0.010594, 0.067746],
+  197: [0.0, 0.017284, 0.063168],
+  234: [-0.076642, 0.006731, -0.024359],
+  263: [0.044459, 0.02664, 0.031734],
+  280: [0.047655, -0.007016, 0.035346],
+  300: [0.05721, 0.042546, 0.028309],
+  323: [0.075422, -0.010493, -0.024313],
+  336: [0.013956, 0.05012, 0.05316],
+  338: [0.018914, 0.082364, 0.04275],
+  356: [0.077431, 0.02365, -0.020052],
+  362: [0.018564, 0.025852, 0.037579],
+  374: [0.031772, 0.022943, 0.037757],
+  386: [0.031772, 0.029641, 0.03877],
+  454: [0.076642, 0.006731, -0.024359]
 };
 
-// 3x3 Singular Value Decomposition (Jacobi Algorithm)
+// Rigid upper-face / cranial anchors (bilaterally symmetric, unaffected by jaw/mouth motion)
+export const RIGID_ANCHOR_INDICES = [
+  10, 9, 168, 6, 197, 195, 4, 1,
+  109, 338, 107, 336, 70, 300,
+  33, 263, 133, 362,
+  234, 454, 127, 356, 93, 323, 50, 280
+];
+
+// Anchor weights: prioritize rigid orbital/nasal bridge and temple points
+const ANCHOR_WEIGHTS = RIGID_ANCHOR_INDICES.map((id) => {
+  if (id === 168 || id === 6 || id === 33 || id === 263 || id === 133 || id === 362) return 1.6;
+  if (id === 234 || id === 454 || id === 127 || id === 356) return 1.25;
+  return 1.0;
+});
+
+export const RIGID_CANONICAL_POINTS = RIGID_ANCHOR_INDICES.map((id) => {
+  const [x, y, z] = CANONICAL_FACE_METERS[id];
+  return new THREE.Vector3(x, y, z);
+});
+
+function det3(M) {
+  return (
+    M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) -
+    M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+    M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])
+  );
+}
+
+// One-sided Jacobi 3x3 SVD with singular-value sorting and rank-2 orthonormal completion
 function svd3x3(A) {
-  const V = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1]
-  ];
+  const V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   const U = [
     [A[0][0], A[0][1], A[0][2]],
     [A[1][0], A[1][1], A[1][2]],
     [A[2][0], A[2][1], A[2][2]]
   ];
 
-  // 5 Jacobi sweeps
-  for (let sweep = 0; sweep < 6; sweep++) {
+  for (let sweep = 0; sweep < 10; sweep++) {
     for (let p = 0; p < 2; p++) {
       for (let q = p + 1; q < 3; q++) {
-        let alpha = 0, beta = 0, gamma = 0;
+        let alpha = 0;
+        let beta = 0;
+        let gamma = 0;
         for (let i = 0; i < 3; i++) {
           alpha += U[i][p] * U[i][p];
           beta += U[i][q] * U[i][q];
           gamma += U[i][p] * U[i][q];
         }
         if (Math.abs(gamma) < 1e-12) continue;
+
         const zeta = (beta - alpha) / (2 * gamma);
         const t = (zeta >= 0 ? 1 : -1) / (Math.abs(zeta) + Math.sqrt(1 + zeta * zeta));
         const c = 1 / Math.sqrt(1 + t * t);
@@ -59,113 +113,208 @@ function svd3x3(A) {
     }
   }
 
+  const norms = [0, 1, 2].map((j) => Math.hypot(U[0][j], U[1][j], U[2][j]));
+  const order = [0, 1, 2].sort((a, b) => norms[b] - norms[a]);
+
+  const Us = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const Vs = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   const S = [0, 0, 0];
-  for (let j = 0; j < 3; j++) {
-    const len = Math.hypot(U[0][j], U[1][j], U[2][j]);
-    S[j] = len;
-    if (len > 1e-12) {
-      U[0][j] /= len;
-      U[1][j] /= len;
-      U[2][j] /= len;
+
+  for (let k = 0; k < 3; k++) {
+    const j = order[k];
+    const len = norms[j];
+    S[k] = len;
+    for (let i = 0; i < 3; i++) {
+      Us[i][k] = len > 1e-10 ? U[i][j] / len : 0;
+      Vs[i][k] = V[i][j];
     }
   }
 
-  return { U, S, V };
+  if (S[2] < 1e-8) {
+    Us[0][2] = Us[1][0] * Us[2][1] - Us[2][0] * Us[1][1];
+    Us[1][2] = Us[2][0] * Us[0][1] - Us[0][0] * Us[2][1];
+    Us[2][2] = Us[0][0] * Us[1][1] - Us[1][0] * Us[0][1];
+    const l2 = Math.hypot(Us[0][2], Us[1][2], Us[2][2]) || 1;
+    Us[0][2] /= l2;
+    Us[1][2] /= l2;
+    Us[2][2] /= l2;
+  }
+
+  return { U: Us, S, V: Vs };
 }
 
 /**
- * Kabsch Algorithm (Orthogonal Procrustes)
- * Computes optimal rotation matrix R, translation vector t, and scale s
- * mapping set A (model canonical points) to set B (detected target points in camera space).
+ * Weighted Kabsch-Umeyama Procrustes alignment from pointsA -> pointsB.
  */
-export function solveKabsch(pointsA, pointsB) {
+export function solveKabsch(pointsA, pointsB, weights = null) {
   const N = pointsA.length;
   if (N < 3 || pointsB.length !== N) return null;
 
-  // 1. Centroids
-  const centroidA = new THREE.Vector3();
-  const centroidB = new THREE.Vector3();
-  for (let i = 0; i < N; i++) {
-    centroidA.add(pointsA[i]);
-    centroidB.add(pointsB[i]);
-  }
-  centroidA.divideScalar(N);
-  centroidB.divideScalar(N);
+  let totalW = 0;
+  const cenA = new THREE.Vector3();
+  const cenB = new THREE.Vector3();
 
-  // 2. Center the points & compute variance for scale
+  for (let i = 0; i < N; i++) {
+    const w = weights ? weights[i] : 1.0;
+    totalW += w;
+    cenA.addScaledVector(pointsA[i], w);
+    cenB.addScaledVector(pointsB[i], w);
+  }
+  if (totalW < 1e-8) return null;
+  cenA.divideScalar(totalW);
+  cenB.divideScalar(totalW);
+
   let varA = 0;
   let varB = 0;
-  const centeredA = [];
-  const centeredB = [];
+  const H = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
 
   for (let i = 0; i < N; i++) {
-    const a = new THREE.Vector3().subVectors(pointsA[i], centroidA);
-    const b = new THREE.Vector3().subVectors(pointsB[i], centroidB);
-    centeredA.push(a);
-    centeredB.push(b);
-    varA += a.lengthSq();
-    varB += b.lengthSq();
+    const w = weights ? weights[i] : 1.0;
+    a.subVectors(pointsA[i], cenA);
+    b.subVectors(pointsB[i], cenB);
+    varA += w * a.lengthSq();
+    varB += w * b.lengthSq();
+
+    H[0][0] += w * a.x * b.x; H[0][1] += w * a.x * b.y; H[0][2] += w * a.x * b.z;
+    H[1][0] += w * a.y * b.x; H[1][1] += w * a.y * b.y; H[1][2] += w * a.y * b.z;
+    H[2][0] += w * a.z * b.x; H[2][1] += w * a.z * b.y; H[2][2] += w * a.z * b.z;
   }
 
-  if (varA < 1e-8) return null;
+  if (varA < 1e-10) return null;
   const scale = Math.sqrt(varB / varA);
-
-  // 3. Covariance Matrix H = A^T * B
-  const H = [
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0]
-  ];
-
-  for (let i = 0; i < N; i++) {
-    const a = centeredA[i];
-    const b = centeredB[i];
-    H[0][0] += a.x * b.x; H[0][1] += a.x * b.y; H[0][2] += a.x * b.z;
-    H[1][0] += a.y * b.x; H[1][1] += a.y * b.y; H[1][2] += a.y * b.z;
-    H[2][0] += a.z * b.x; H[2][1] += a.z * b.y; H[2][2] += a.z * b.z;
-  }
-
-  // 4. SVD of H: H = U * S * V^T
   const { U, V } = svd3x3(H);
 
-  // 5. Rotation Matrix R = V * U^T
-  // Ensure right-handed coordinate system (det(R) > 0)
-  const detVUt =
-    (V[0][0]*(U[0][0]*U[1][1] - U[1][0]*U[0][1])) +
-    (V[0][1]*(U[1][0]*U[2][1] - U[2][0]*U[1][1])) +
-    (V[0][2]*(U[2][0]*U[0][1] - U[0][0]*U[2][1]));
-
-  const d = (detVUt < 0) ? -1 : 1;
-
-  const R = new THREE.Matrix4();
-  const r00 = V[0][0]*U[0][0] + V[0][1]*U[1][0] + V[0][2]*U[2][0]*d;
-  const r01 = V[0][0]*U[0][1] + V[0][1]*U[1][1] + V[0][2]*U[2][1]*d;
-  const r02 = V[0][0]*U[0][2] + V[0][1]*U[1][2] + V[0][2]*U[2][2]*d;
-
-  const r10 = V[1][0]*U[0][0] + V[1][1]*U[1][0] + V[1][2]*U[2][0]*d;
-  const r11 = V[1][0]*U[0][1] + V[1][1]*U[1][1] + V[1][2]*U[2][1]*d;
-  const r12 = V[1][0]*U[0][2] + V[1][1]*U[1][2] + V[1][2]*U[2][2]*d;
-
-  const r20 = V[2][0]*U[0][0] + V[2][1]*U[1][0] + V[2][2]*U[2][0]*d;
-  const r21 = V[2][0]*U[0][1] + V[2][1]*U[1][1] + V[2][2]*U[2][1]*d;
-  const r22 = V[2][0]*U[0][2] + V[2][1]*U[1][2] + V[2][2]*U[2][2]*d;
-
-  R.set(
-    r00, r01, r02, 0,
-    r10, r11, r12, 0,
-    r20, r21, r22, 0,
-    0,   0,   0,   1
+  // Enforce right-handed SO(3) rotation: R = V * diag(1, 1, d) * U^T
+  const d = (det3(V) * det3(U)) < 0 ? -1 : 1;
+  const R = new THREE.Matrix4().set(
+    V[0][0] * U[0][0] + V[0][1] * U[0][1] + V[0][2] * U[0][2] * d,
+    V[0][0] * U[1][0] + V[0][1] * U[1][1] + V[0][2] * U[1][2] * d,
+    V[0][0] * U[2][0] + V[0][1] * U[2][1] + V[0][2] * U[2][2] * d, 0,
+    V[1][0] * U[0][0] + V[1][1] * U[0][1] + V[1][2] * U[0][2] * d,
+    V[1][0] * U[1][0] + V[1][1] * U[1][1] + V[1][2] * U[1][2] * d,
+    V[1][0] * U[2][0] + V[1][1] * U[2][1] + V[1][2] * U[2][2] * d, 0,
+    V[2][0] * U[0][0] + V[2][1] * U[0][1] + V[2][2] * U[0][2] * d,
+    V[2][0] * U[1][0] + V[2][1] * U[1][1] + V[2][2] * U[1][2] * d,
+    V[2][0] * U[2][0] + V[2][1] * U[2][1] + V[2][2] * U[2][2] * d, 0,
+    0, 0, 0, 1
   );
 
   const rotation = new THREE.Quaternion().setFromRotationMatrix(R);
+  const translation = cenB.clone().sub(cenA.clone().multiplyScalar(scale).applyQuaternion(rotation));
 
-  // 6. Translation t = centroidB - scale * R * centroidA
-  const scaledCentroidA = centroidA.clone().multiplyScalar(scale).applyQuaternion(rotation);
-  const translation = new THREE.Vector3().subVectors(centroidB, scaledCentroidA);
+  return { translation, rotation, scale };
+}
+
+// Pre-allocated scratch buffers for zero-GC 60fps pose solving
+const _ptsB = RIGID_CANONICAL_POINTS.map(() => new THREE.Vector3());
+const _pCam = new THREE.Vector3();
+
+/**
+ * Iterative Perspective Kabsch (POSIT) 6-DoF Pose Solver.
+ * Solves exact metric translation (meters, camera at origin looking -Z) and SO(3) rotation
+ * so canonical face points project directly along the observed camera rays.
+ */
+export function solvePerspectivePose(rays, mpRelZ = null, prevPose = null, iterations = 10) {
+  const N = RIGID_CANONICAL_POINTS.length;
+  if (!rays || rays.length !== N) return null;
+
+  const rot = prevPose ? prevPose.rotation.clone() : new THREE.Quaternion();
+  const trans = prevPose ? prevPose.translation.clone() : new THREE.Vector3();
+
+  if (!prevPose) {
+    let minRx = Infinity, maxRx = -Infinity;
+    let minRy = Infinity, maxRy = -Infinity;
+    let minCx = Infinity, maxCx = -Infinity;
+    let minCy = Infinity, maxCy = -Infinity;
+    for (let i = 0; i < N; i++) {
+      const rx = rays[i].x, ry = rays[i].y;
+      const c = RIGID_CANONICAL_POINTS[i];
+      if (rx < minRx) minRx = rx; if (rx > maxRx) maxRx = rx;
+      if (ry < minRy) minRy = ry; if (ry > maxRy) maxRy = ry;
+      if (c.x < minCx) minCx = c.x; if (c.x > maxCx) maxCx = c.x;
+      if (c.y < minCy) minCy = c.y; if (c.y > maxCy) maxCy = c.y;
+    }
+    const spanR = Math.hypot(maxRx - minRx, maxRy - minRy);
+    const spanC = Math.hypot(maxCx - minCx, maxCy - minCy);
+    const initDepth = THREE.MathUtils.clamp(spanC / Math.max(0.02, spanR), 0.18, 4.5);
+    trans.set(
+      (minRx + maxRx) * 0.5 * initDepth,
+      (minRy + maxRy) * 0.5 * initDepth,
+      -initDepth
+    );
+  }
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 0; i < N; i++) {
+      let d;
+      if (iter === 0 && !prevPose && mpRelZ) {
+        d = Math.max(0.10, -trans.z - mpRelZ[i]);
+      } else {
+        _pCam.copy(RIGID_CANONICAL_POINTS[i]).applyQuaternion(rot).add(trans);
+        d = Math.max(0.10, -_pCam.z);
+      }
+      _ptsB[i].set(rays[i].x * d, rays[i].y * d, -d);
+    }
+
+    const sol = solveKabsch(RIGID_CANONICAL_POINTS, _ptsB, ANCHOR_WEIGHTS);
+    if (!sol) break;
+
+    rot.copy(sol.rotation);
+    const s = THREE.MathUtils.clamp(sol.scale, 0.4, 2.5);
+    trans.copy(sol.translation).divideScalar(s);
+  }
+
+  return { translation: trans, rotation: rot };
+}
+
+/**
+ * Reflects a camera-space 6-DoF pose across the YZ plane (X -> -X) for mirror mode.
+ * Preserves right-handed SO(3) rotation determinant (+1) with zero negative mesh scaling.
+ */
+export function mirrorPoseX(translation, rotation) {
+  return {
+    translation: new THREE.Vector3(-translation.x, translation.y, translation.z),
+    rotation: new THREE.Quaternion(rotation.x, -rotation.y, -rotation.z, rotation.w)
+  };
+}
+
+/**
+ * Measures distance-invariant facial aspect ratio (width/height) in local head coordinates
+ * so the mask conforms naturally to narrow or wide faces without affecting Z distance.
+ */
+export function measureFaceAspect(landmarks, pose, toRayFn) {
+  if (!landmarks || landmarks.length < 468 || !pose) {
+    return { aspectX: 1.0, aspectY: 1.0 };
+  }
+
+  const invRot = pose.rotation.clone().invert();
+  const projectLocal = (id) => {
+    const lm = landmarks[id];
+    const ray = toRayFn(lm.x, lm.y);
+    const [cx, cy, cz] = CANONICAL_FACE_METERS[id];
+    const pCam = new THREE.Vector3(cx, cy, cz).applyQuaternion(pose.rotation).add(pose.translation);
+    const d = Math.max(0.10, -pCam.z);
+    return new THREE.Vector3(ray.x * d, ray.y * d, -d).sub(pose.translation).applyQuaternion(invRot);
+  };
+
+  const pL = projectLocal(234);
+  const pR = projectLocal(454);
+  const pTop = projectLocal(10);
+  const pChin = projectLocal(152);
+
+  const userW = Math.abs(pR.x - pL.x);
+  const userH = Math.abs(pTop.y - pChin.y);
+  if (userW < 0.04 || userH < 0.04) return { aspectX: 1.0, aspectY: 1.0 };
+
+  const canonW = 0.153284;
+  const canonH = 0.176652;
+  const rawRatio = (userW / canonW) / (userH / canonH);
+  const sq = Math.sqrt(THREE.MathUtils.clamp(rawRatio, 0.80, 1.25));
 
   return {
-    translation,
-    rotation,
-    scale
+    aspectX: THREE.MathUtils.clamp(sq, 0.90, 1.12),
+    aspectY: THREE.MathUtils.clamp(1.0 / sq, 0.90, 1.12)
   };
 }

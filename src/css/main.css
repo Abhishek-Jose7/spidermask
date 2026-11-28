@@ -1,26 +1,26 @@
-/* Modern Design Tokens & Base Setup */
+/* Minimalist Studio Base Tokens & Overlays */
 :root {
-  --font-primary: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Rajdhani', 'Outfit', sans-serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
 
-  --spidey-red: #ff1a2a;
-  --spidey-red-dark: #b80012;
-  --spidey-blue: #0066ff;
-  --spidey-blue-dark: #003399;
-  --spidey-gold: #ffcc00;
-  --spidey-cyan: #00e5ff;
+  --bg-canvas: #090a0d;
+  --surface-glass: rgba(14, 15, 20, 0.68);
+  --surface-elevated: rgba(18, 20, 26, 0.88);
+  --surface-hover: rgba(255, 255, 255, 0.12);
 
-  --bg-dark: #07080d;
-  --bg-surface: rgba(16, 19, 28, 0.78);
-  --bg-surface-elevated: rgba(24, 28, 42, 0.88);
-  --border-glass: rgba(255, 255, 255, 0.12);
-  --border-active: rgba(255, 30, 50, 0.6);
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.22);
 
-  --glow-red: 0 0 20px rgba(255, 26, 42, 0.55);
-  --glow-cyan: 0 0 20px rgba(0, 229, 255, 0.55);
-  --glow-blue: 0 0 20px rgba(0, 102, 255, 0.45);
+  --text-primary: #f4f4f6;
+  --text-secondary: #8e93a4;
+  --text-muted: #656b7d;
 
-  --ease-spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  --accent-red: #dc2626;
+  --accent-red-hover: #b91c1c;
+  --status-locked: #22c55e;
+  --status-search: #f59e0b;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -37,13 +37,13 @@ html, body {
   width: 100%;
   height: 100%;
   height: 100dvh;
-  min-height: -webkit-fill-available;
   overflow: hidden;
-  background-color: var(--bg-dark);
-  color: #ffffff;
-  font-family: var(--font-primary);
-  font-size: 15px;
-  line-height: 1.4;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
   touch-action: manipulation;
 }
 
@@ -53,44 +53,32 @@ html, body {
   width: 100dvw;
   height: 100vh;
   height: 100dvh;
-  min-height: -webkit-fill-available;
   overflow: hidden;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  background: radial-gradient(circle at center, #101422 0%, #06070a 100%);
+  background: var(--bg-canvas);
 }
 
-/* Hidden raw camera video element */
 #cameraVideo {
   display: none;
   position: absolute;
-  top: 0;
-  left: 0;
   width: 1px;
   height: 1px;
   opacity: 0;
   pointer-events: none;
 }
 
-/* Main 3D Canvas */
 #webglCanvas {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  display: block;
   z-index: 1;
 }
 
-/* Shutter Flash Animation */
+/* Shutter Flash */
 .flash-overlay {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0;
   background: #ffffff;
   opacity: 0;
   pointer-events: none;
@@ -99,21 +87,18 @@ html, body {
 }
 
 .flash-overlay.flash {
-  opacity: 0.95;
-  transition: opacity 0.35s ease-out;
+  opacity: 0.9;
+  transition: opacity 0.3s ease-out;
 }
 
-/* 3-2-1 Countdown Overlay */
+/* Photo Countdown */
 .countdown-overlay {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0;
   display: flex;
   justify-content: center;
   align-items: center;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(9, 10, 13, 0.35);
   backdrop-filter: blur(4px);
   z-index: 80;
   opacity: 0;
@@ -126,45 +111,34 @@ html, body {
 }
 
 .countdown-number {
-  font-family: var(--font-display);
-  font-size: 120px;
-  font-weight: 800;
-  color: var(--spidey-red);
-  text-shadow: 0 0 40px rgba(255, 26, 42, 0.9), 0 0 80px rgba(255, 26, 42, 0.5);
-  animation: countdownPop 1s ease-out infinite;
+  font-family: var(--font-mono);
+  font-size: 88px;
+  font-weight: 600;
+  color: #ffffff;
+  letter-spacing: -0.04em;
 }
 
-@keyframes countdownPop {
-  0% { transform: scale(0.6); opacity: 0; }
-  25% { transform: scale(1.2); opacity: 1; }
-  75% { transform: scale(1.0); opacity: 1; }
-  100% { transform: scale(0.9); opacity: 0; }
-}
-
-/* Spider-Sense Radial Hazard Arcs */
+/* Subtle Spider-Sense Arc Waves */
 .spider-sense-overlay {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
+  inset: 0;
   pointer-events: none;
   z-index: 10;
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 15vh;
+  padding-top: 14vh;
   opacity: 0;
 }
 
 .spider-sense-overlay.animate {
-  animation: spiderSensePulse 1.2s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation: spiderSensePulse 1.05s var(--ease-out) forwards;
 }
 
 .sense-arcs {
   position: relative;
-  width: 300px;
-  height: 150px;
+  width: 260px;
+  height: 130px;
 }
 
 .arc {
@@ -178,55 +152,47 @@ html, body {
 }
 
 .arc-1 {
-  width: 160px;
-  height: 80px;
-  border-width: 4px;
-  border-color: var(--spidey-gold);
-  box-shadow: 0 0 20px var(--spidey-gold);
+  width: 136px;
+  height: 68px;
+  border-width: 2px;
+  border-color: rgba(251, 191, 36, 0.85);
 }
 
 .arc-2 {
-  width: 240px;
-  height: 120px;
-  border-width: 5px;
-  border-color: var(--spidey-red);
-  box-shadow: 0 0 30px var(--spidey-red);
+  width: 196px;
+  height: 98px;
+  border-width: 2.5px;
+  border-color: rgba(239, 68, 68, 0.8);
 }
 
 .arc-3 {
-  width: 320px;
-  height: 160px;
-  border-width: 6px;
-  border-color: #ff0044;
-  box-shadow: 0 0 40px #ff0044;
+  width: 256px;
+  height: 128px;
+  border-width: 2px;
+  border-color: rgba(255, 255, 255, 0.45);
 }
 
 @keyframes spiderSensePulse {
-  0% { opacity: 0; transform: scale(0.7); }
-  15% { opacity: 1; transform: scale(1.1); }
-  30% { opacity: 0.8; transform: scale(0.95); }
-  50% { opacity: 1; transform: scale(1.05); }
-  100% { opacity: 0; transform: scale(1.3); }
+  0% { opacity: 0; transform: scale(0.82); }
+  18% { opacity: 0.95; transform: scale(1.02); }
+  100% { opacity: 0; transform: scale(1.22); }
 }
 
-/* Loading Screen with Spider Web Spinner */
+/* Minimalist Loading Overlay */
 .loading-overlay {
   position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  background: rgba(8, 9, 14, 0.95);
-  backdrop-filter: blur(12px);
+  inset: 0;
+  background: rgba(9, 10, 13, 0.94);
+  backdrop-filter: blur(16px);
   z-index: 100;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.3s ease;
+  transition: opacity 0.25s ease;
 }
 
 .loading-overlay.active {
@@ -234,88 +200,22 @@ html, body {
   pointer-events: auto;
 }
 
-.spider-loader {
-  position: relative;
-  width: 100px;
-  height: 100px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-
-.loader-logo {
-  width: 56px;
-  height: 56px;
-  z-index: 2;
-  filter: drop-shadow(0 0 12px var(--spidey-red));
-  animation: pulseLogo 2s ease-in-out infinite;
-}
-
-.loader-ring {
-  position: absolute;
+.loader-spinner {
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  border: 2px solid transparent;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--text-primary);
+  animation: spinLoader 0.8s linear infinite;
 }
 
-.ring-1 {
-  width: 90px;
-  height: 90px;
-  border-top-color: var(--spidey-red);
-  border-right-color: var(--spidey-red);
-  animation: spinClockwise 1.4s linear infinite;
-}
-
-.ring-2 {
-  width: 110px;
-  height: 110px;
-  border-bottom-color: var(--spidey-cyan);
-  border-left-color: var(--spidey-cyan);
-  animation: spinCounter 2s linear infinite;
-}
-
-@keyframes spinClockwise {
-  100% { transform: rotate(360deg); }
-}
-
-@keyframes spinCounter {
-  100% { transform: rotate(-360deg); }
-}
-
-@keyframes pulseLogo {
-  0%, 100% { transform: scale(0.95); filter: drop-shadow(0 0 8px var(--spidey-red)); }
-  50% { transform: scale(1.08); filter: drop-shadow(0 0 20px var(--spidey-red)); }
+@keyframes spinLoader {
+  to { transform: rotate(360deg); }
 }
 
 .loading-text {
-  font-family: var(--font-display);
-  font-size: 1.15rem;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  color: #e0e5ff;
-  text-shadow: 0 0 10px rgba(0, 229, 255, 0.4);
-}
-
-.loading-bar {
-  width: 260px;
-  height: 4px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 2px;
-  overflow: hidden;
-  position: relative;
-}
-
-.bar-fill {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  width: 60%;
-  background: linear-gradient(90deg, var(--spidey-blue), var(--spidey-red), var(--spidey-cyan));
-  border-radius: 2px;
-  animation: loadingBarAnim 1.6s ease-in-out infinite;
-}
-
-@keyframes loadingBarAnim {
-  0% { left: -60%; }
-  100% { left: 100%; }
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
 }

@@ -1,7 +1,61 @@
-// 1:1 Anatomical Cloth Face Tracker with 468 3D Markers & 60 FPS Jitter-Free Response
+// Real-Time 6-DoF Metric Face Tracker with One-Euro Adaptive Filtering
+// Solves exact camera-space 3D pose, bilateral mirror symmetry, and expressive blendshapes.
 
 import * as THREE from 'three';
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import {
+  RIGID_ANCHOR_INDICES,
+  solvePerspectivePose,
+  mirrorPoseX,
+  measureFaceAspect
+} from './pose-solver.js';
+
+/**
+ * 1D One-Euro Filter: suppresses micro-jitter at rest while keeping fast motion responsive.
+ */
+class OneEuroScalar {
+  constructor(minCutoff = 1.8, beta = 0.25, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.xPrev = null;
+    this.dxPrev = 0;
+    this.tPrev = null;
+  }
+
+  reset() {
+    this.xPrev = null;
+    this.dxPrev = 0;
+    this.tPrev = null;
+  }
+
+  alpha(cutoff, dt) {
+    const tau = 1.0 / (2 * Math.PI * cutoff);
+    return 1.0 / (1.0 + tau / dt);
+  }
+
+  filter(x, tMs) {
+    if (this.xPrev === null || this.tPrev === null) {
+      this.xPrev = x;
+      this.dxPrev = 0;
+      this.tPrev = tMs;
+      return x;
+    }
+    const dt = Math.max(0.001, (tMs - this.tPrev) / 1000.0);
+    this.tPrev = tMs;
+
+    const dx = (x - this.xPrev) / dt;
+    const aD = this.alpha(this.dCutoff, dt);
+    const dxHat = this.dxPrev + aD * (dx - this.dxPrev);
+    this.dxPrev = dxHat;
+
+    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    const a = this.alpha(cutoff, dt);
+    const xHat = this.xPrev + a * (x - this.xPrev);
+    this.xPrev = xHat;
+    return xHat;
+  }
+}
 
 export class FaceTracker {
   constructor() {
@@ -10,93 +64,85 @@ export class FaceTracker {
     this.isDetecting = false;
     this.videoElement = null;
 
-    // 468 3D World Landmarks
-    this.numLandmarks = 468;
-    this.smoothWorldPoints = [];
-    this.targetWorldPoints = [];
-    for (let i = 0; i < this.numLandmarks; i++) {
-      this.smoothWorldPoints.push({ x: 0, y: 0, z: 0 });
-      this.targetWorldPoints.push({ x: 0, y: 0, z: 0 });
-    }
-
-    // Normalized Raw Landmarks for UV calibration
-    this.rawNormalizedLandmarks = null;
-
-    // Smoothed Pose State
-    this.smoothX = 0;
-    this.smoothY = 0;
-    this.smoothZ = 0;
-    this.smoothPitch = 0;
-    this.smoothYaw = 0;
-    this.smoothRoll = 0;
-    this.smoothSquintL = 0;
-    this.smoothSquintR = 0;
-    this.smoothJawOpen = 0;
-
-    // Target Raw State
-    this.targetX = 0;
-    this.targetY = 0;
-    this.targetZ = 0;
-    this.targetPitch = 0;
-    this.targetYaw = 0;
-    this.targetRoll = 0;
-    this.targetSquintL = 0;
-    this.targetSquintR = 0;
-    this.targetJawOpen = 0;
-
     this.hasDetectedFace = false;
-    this.currentPose = null;
+    this.lastDetectionMs = 0;
     this.lastTimestamp = -1;
 
+    // Viewport & Camera Intrinsics
     this.isMirrored = true;
     this.canvasWidth = 1280;
     this.canvasHeight = 720;
-    this.cameraFov = 50;
+    this.cameraFov = 52;
+
+    // Raw Solved Pose (in un-mirrored camera space)
+    this.rawPose = null;
+    this.targetPos = new THREE.Vector3(0, 0, -0.65);
+    this.targetQuat = new THREE.Quaternion();
+
+    // Filtered Pose State
+    this.filterX = new OneEuroScalar(2.6, 20.0);
+    this.filterY = new OneEuroScalar(2.6, 20.0);
+    this.filterZ = new OneEuroScalar(2.0, 14.0);
+    this.smoothPos = new THREE.Vector3(0, 0, -0.65);
+    this.smoothQuat = new THREE.Quaternion();
+    this.lastSlerpMs = null;
+
+    // Anatomical Aspect Fit (low-pass filtered, distance invariant)
+    this.targetAspectX = 1.0;
+    this.targetAspectY = 1.0;
+    this.smoothAspectX = 1.0;
+    this.smoothAspectY = 1.0;
+
+    // Expressive Facial Blendshapes (subject anatomical left/right)
+    this.targetSquintSubjL = 0;
+    this.targetSquintSubjR = 0;
+    this.targetBrowRaise = 0;
+    this.targetJawOpen = 0;
+
+    this.smoothSquintSubjL = 0;
+    this.smoothSquintSubjR = 0;
+    this.smoothBrowRaise = 0;
+    this.smoothJawOpen = 0;
+
     this.firstDetection = true;
   }
 
   async init(onProgress = null) {
+    if (onProgress) onProgress('Loading Vision Engine...');
+
+    let filesetResolver;
     try {
-      if (onProgress) onProgress('Initializing Hardware Vision Engine...');
-
-      let filesetResolver;
-      try {
-        filesetResolver = await FilesetResolver.forVisionTasks('/wasm');
-      } catch (e) {
-        console.warn('Using CDN vision wasm fallback:', e);
-        filesetResolver = await FilesetResolver.forVisionTasks(
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-        );
-      }
-
-      if (onProgress) onProgress('Loading 3D Landmarker Model...');
-
-      this.landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: {
-          modelAssetPath: '/models/face_landmarker.task',
-          delegate: 'GPU'
-        },
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: false,
-        runningMode: 'VIDEO',
-        numFaces: 1
-      });
-
-      this.isReady = true;
-      if (onProgress) onProgress('Face Tracker Active!');
-      return true;
-    } catch (err) {
-      console.error('FaceTracker init error:', err);
-      throw err;
+      filesetResolver = await FilesetResolver.forVisionTasks('/wasm');
+    } catch (e) {
+      console.warn('Using CDN vision wasm fallback:', e);
+      filesetResolver = await FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
+      );
     }
+
+    if (onProgress) onProgress('Loading 3D Face Landmarker...');
+
+    this.landmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
+      baseOptions: {
+        modelAssetPath: '/models/face_landmarker.task',
+        delegate: 'GPU'
+      },
+      outputFaceBlendshapes: true,
+      outputFacialTransformationMatrixes: false,
+      runningMode: 'VIDEO',
+      numFaces: 1
+    });
+
+    this.isReady = true;
+    return true;
   }
 
   startTracking(videoElement) {
     this.videoElement = videoElement;
 
-    const onFrame = (now, metadata) => {
+    const onFrame = () => {
       if (!this.isReady || !this.landmarker || !this.videoElement || this.videoElement.readyState < 2) {
-        if ('requestVideoFrameCallback' in this.videoElement) {
+        if (this.videoElement && 'requestVideoFrameCallback' in this.videoElement) {
           this.videoElement.requestVideoFrameCallback(onFrame);
         }
         return;
@@ -107,10 +153,9 @@ export class FaceTracker {
         if (timestamp > this.lastTimestamp) {
           this.lastTimestamp = timestamp;
           this.isDetecting = true;
-
           try {
             const results = this.landmarker.detectForVideo(this.videoElement, timestamp);
-            this.processResults(results);
+            this.processResults(results, timestamp);
           } catch (e) {
             console.warn('Vision detection error:', e);
           } finally {
@@ -119,7 +164,7 @@ export class FaceTracker {
         }
       }
 
-      if ('requestVideoFrameCallback' in this.videoElement) {
+      if (this.videoElement && 'requestVideoFrameCallback' in this.videoElement) {
         this.videoElement.requestVideoFrameCallback(onFrame);
       }
     };
@@ -127,94 +172,22 @@ export class FaceTracker {
     if ('requestVideoFrameCallback' in this.videoElement) {
       this.videoElement.requestVideoFrameCallback(onFrame);
     } else {
-      setInterval(() => {
-        onFrame(performance.now(), {});
-      }, 33);
+      setInterval(onFrame, 33);
     }
   }
 
   setRenderDimensions(width, height, fov, isMirrored) {
-    this.canvasWidth = width;
-    this.canvasHeight = height;
+    this.canvasWidth = Math.max(1, width);
+    this.canvasHeight = Math.max(1, height);
     this.cameraFov = fov;
     this.isMirrored = isMirrored;
   }
 
-  getInterpolatedPose() {
-    if (!this.hasDetectedFace) {
-      return null;
-    }
-
-    // Adaptive smoothing alpha (0.80 for high speed with zero jitter)
-    const alphaPos = 0.85;
-    const alphaRot = 0.82;
-    const alphaLandmarks = 0.85;
-
-    // Smooth all 468 3D world landmarks
-    for (let i = 0; i < this.numLandmarks; i++) {
-      const tgt = this.targetWorldPoints[i];
-      const sm = this.smoothWorldPoints[i];
-      sm.x += (tgt.x - sm.x) * alphaLandmarks;
-      sm.y += (tgt.y - sm.y) * alphaLandmarks;
-      sm.z += (tgt.z - sm.z) * alphaLandmarks;
-    }
-
-    this.smoothX += (this.targetX - this.smoothX) * alphaPos;
-    this.smoothY += (this.targetY - this.smoothY) * alphaPos;
-    this.smoothZ += (this.targetZ - this.smoothZ) * alphaPos;
-
-    this.smoothPitch += (this.targetPitch - this.smoothPitch) * alphaRot;
-    this.smoothYaw += (this.targetYaw - this.smoothYaw) * alphaRot;
-    this.smoothRoll += (this.targetRoll - this.smoothRoll) * alphaRot;
-
-    this.smoothSquintL += (this.targetSquintL - this.smoothSquintL) * 0.65;
-    this.smoothSquintR += (this.targetSquintR - this.smoothSquintR) * 0.65;
-    this.smoothJawOpen += (this.targetJawOpen - this.smoothJawOpen) * 0.65;
-
-    this.currentPose = {
-      worldPoints: this.smoothWorldPoints,
-      rawNormalizedLandmarks: this.rawNormalizedLandmarks,
-      position: { x: this.smoothX, y: this.smoothY, z: this.smoothZ },
-      rotation: { pitch: this.smoothPitch, yaw: this.smoothYaw, roll: this.smoothRoll },
-      jawOpen: this.smoothJawOpen,
-      squint: {
-        left: this.isMirrored ? this.smoothSquintR : this.smoothSquintL,
-        right: this.isMirrored ? this.smoothSquintL : this.smoothSquintR,
-        average: (this.smoothSquintL + this.smoothSquintR) * 0.5
-      }
-    };
-
-    return this.currentPose;
-  }
-
-  processResults(results) {
-    if (!results || !results.faceLandmarks || results.faceLandmarks.length === 0) {
-      this.hasDetectedFace = false;
-      return;
-    }
-
-    this.hasDetectedFace = true;
-    const landmarks = results.faceLandmarks[0];
-    this.rawNormalizedLandmarks = landmarks;
-
-    const blendshapes = results.faceBlendshapes?.[0]?.categories || [];
-
-    // Extract blendshapes
-    let eyeBlinkLeft = 0, eyeBlinkRight = 0, eyeSquintLeft = 0, eyeSquintRight = 0, jawOpen = 0;
-    for (let i = 0; i < blendshapes.length; i++) {
-      const b = blendshapes[i];
-      if (b.categoryName === 'eyeBlinkLeft') eyeBlinkLeft = b.score;
-      else if (b.categoryName === 'eyeBlinkRight') eyeBlinkRight = b.score;
-      else if (b.categoryName === 'eyeSquintLeft') eyeSquintLeft = b.score;
-      else if (b.categoryName === 'eyeSquintRight') eyeSquintRight = b.score;
-      else if (b.categoryName === 'jawOpen') jawOpen = b.score;
-    }
-
-    this.targetSquintL = Math.min(1.0, eyeSquintLeft * 1.3 + eyeBlinkLeft * 0.95);
-    this.targetSquintR = Math.min(1.0, eyeSquintRight * 1.3 + eyeBlinkRight * 0.95);
-    this.targetJawOpen = jawOpen;
-
-    // 1. Calculate Exact Object-Fit: Cover Mapping
+  /**
+   * Projects normalized raw video coordinates (0..1) into Three.js camera ray space (x/(-z), y/(-z)),
+   * matching exact object-fit: cover cropping of the video background plane.
+   */
+  createRayProjector() {
     const vidW = this.videoElement?.videoWidth || 1280;
     const vidH = this.videoElement?.videoHeight || 720;
     const canvasAspect = this.canvasWidth / this.canvasHeight;
@@ -233,79 +206,162 @@ export class FaceTracker {
       offsetY = 0;
     }
 
-    // 2. Camera Frustum in World Coordinates at Z = 0
-    const camDist = 5.0;
-    const vFovRad = (this.cameraFov * Math.PI) / 180;
-    const frustumH = 2 * Math.tan(vFovRad / 2) * camDist;
-    const frustumW = frustumH * canvasAspect;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.cameraFov) * 0.5);
+    const scaleX = tanHalfFov * canvasAspect;
+    const scaleY = tanHalfFov;
 
-    // 3. Project all 468 3D landmarks to world coordinates
-    for (let i = 0; i < this.numLandmarks; i++) {
-      const lm = landmarks[i];
-      const vx = this.isMirrored ? (1.0 - lm.x) : lm.x;
-      const vy = lm.y;
-
-      const px = vx * renderW + offsetX;
-      const py = vy * renderH + offsetY;
-
+    return (nx, ny) => {
+      const px = nx * renderW + offsetX;
+      const py = ny * renderH + offsetY;
       const ndcX = (px / this.canvasWidth) * 2.0 - 1.0;
       const ndcY = -((py / this.canvasHeight) * 2.0 - 1.0);
+      return { x: ndcX * scaleX, y: ndcY * scaleY };
+    };
+  }
 
-      const wx = ndcX * (frustumW / 2);
-      const wy = ndcY * (frustumH / 2);
-      // MediaPipe Z is normalized roughly to image plane scale
-      const wz = -lm.z * (frustumW / 2) * 1.6;
-
-      this.targetWorldPoints[i].x = wx;
-      this.targetWorldPoints[i].y = wy;
-      this.targetWorldPoints[i].z = wz;
+  processResults(results, timestampMs = performance.now()) {
+    if (!results || !results.faceLandmarks || results.faceLandmarks.length === 0) {
+      if (timestampMs - this.lastDetectionMs > 120) {
+        this.hasDetectedFace = false;
+        this.firstDetection = true;
+        this.rawPose = null;
+        this.filterX.reset();
+        this.filterY.reset();
+        this.filterZ.reset();
+      }
+      return;
     }
 
-    // Anatomical landmarks for head pose
-    const leftEye = this.targetWorldPoints[this.isMirrored ? 263 : 33];
-    const rightEye = this.targetWorldPoints[this.isMirrored ? 33 : 263];
-    const noseTip = this.targetWorldPoints[1];
-    const chin = this.targetWorldPoints[152];
-    const forehead = this.targetWorldPoints[10];
+    this.hasDetectedFace = true;
+    this.lastDetectionMs = timestampMs;
 
-    // Mid-Eyes Anchor Point
-    this.targetX = (leftEye.x + rightEye.x) / 2;
-    this.targetY = (leftEye.y + rightEye.y) / 2;
-    this.targetZ = (leftEye.z + rightEye.z) / 2;
+    const landmarks = results.faceLandmarks[0];
+    const blendshapes = results.faceBlendshapes?.[0]?.categories || [];
 
-    // Exact 1:1 Roll Angle
-    const eyeDx = rightEye.x - leftEye.x;
-    const eyeDy = rightEye.y - leftEye.y;
-    this.targetRoll = Math.atan2(eyeDy, eyeDx);
+    // 1. Extract Expressive Blendshapes
+    let blinkL = 0, blinkR = 0, squintL = 0, squintR = 0, jawOpen = 0, browInnerUp = 0;
+    for (let i = 0; i < blendshapes.length; i++) {
+      const b = blendshapes[i];
+      if (b.categoryName === 'eyeBlinkLeft') blinkL = b.score;
+      else if (b.categoryName === 'eyeBlinkRight') blinkR = b.score;
+      else if (b.categoryName === 'eyeSquintLeft') squintL = b.score;
+      else if (b.categoryName === 'eyeSquintRight') squintR = b.score;
+      else if (b.categoryName === 'jawOpen') jawOpen = b.score;
+      else if (b.categoryName === 'browInnerUp') browInnerUp = b.score;
+    }
 
-    // Exact 1:1 Yaw Angle
-    const cheekLeft = this.targetWorldPoints[this.isMirrored ? 454 : 234];
-    const cheekRight = this.targetWorldPoints[this.isMirrored ? 234 : 454];
-    const midCheekX = (cheekLeft.x + cheekRight.x) / 2;
-    const cheekWidth = Math.abs(cheekRight.x - cheekLeft.x) || 1;
-    const normYawRatio = THREE.MathUtils.clamp((noseTip.x - midCheekX) / (cheekWidth * 0.5), -0.9, 0.9);
-    this.targetYaw = Math.asin(normYawRatio) * 0.85;
+    // Geometric Eye Aspect Ratio (EAR) reinforcement
+    const ear = (topIdx, botIdx, inIdx, outIdx) => {
+      const h = Math.hypot(landmarks[topIdx].x - landmarks[botIdx].x, landmarks[topIdx].y - landmarks[botIdx].y);
+      const w = Math.hypot(landmarks[outIdx].x - landmarks[inIdx].x, landmarks[outIdx].y - landmarks[inIdx].y) || 1;
+      return h / w;
+    };
+    const earRightSubj = ear(159, 145, 133, 33);
+    const earLeftSubj = ear(386, 374, 362, 263);
+    const earSquintR = THREE.MathUtils.clamp((0.26 - earRightSubj) / 0.14, 0, 1);
+    const earSquintL = THREE.MathUtils.clamp((0.26 - earLeftSubj) / 0.14, 0, 1);
 
-    // Exact 1:1 Pitch Angle
-    const midFaceY = (forehead.y + chin.y) / 2;
-    const faceHeight = Math.abs(chin.y - forehead.y) || 1;
-    const normPitchRatio = THREE.MathUtils.clamp((noseTip.y - midFaceY) / (faceHeight * 0.5), -0.9, 0.9);
-    this.targetPitch = Math.asin(normPitchRatio) * 0.75;
+    this.targetSquintSubjL = Math.min(1.0, Math.max(squintL * 1.2 + blinkL * 0.92, earSquintL * 0.85));
+    this.targetSquintSubjR = Math.min(1.0, Math.max(squintR * 1.2 + blinkR * 0.92, earSquintR * 0.85));
+    this.targetBrowRaise = THREE.MathUtils.clamp(browInnerUp, 0, 1);
+    this.targetJawOpen = THREE.MathUtils.clamp(jawOpen, 0, 1);
 
-    // Initialize instantly on first frame to prevent transition lag
+    // 2. Build camera rays in RAW un-mirrored coordinates (preserves SO(3) handedness)
+    const toRay = this.createRayProjector();
+    const rays = RIGID_ANCHOR_INDICES.map((id) => toRay(landmarks[id].x, landmarks[id].y));
+
+    const cheekSpanRay = Math.max(
+      0.02,
+      Math.abs(toRay(landmarks[454].x, landmarks[454].y).x - toRay(landmarks[234].x, landmarks[234].y).x)
+    );
+    const initD = THREE.MathUtils.clamp(0.153284 / cheekSpanRay, 0.2, 4.0);
+    const mpRelZ = RIGID_ANCHOR_INDICES.map((id) => -landmarks[id].z * initD * 0.75);
+
+    const solved = solvePerspectivePose(rays, mpRelZ, this.rawPose, this.rawPose ? 8 : 14);
+    if (!solved) return;
+
+    this.rawPose = solved;
+    this.targetPos.copy(solved.translation);
+    this.targetQuat.copy(solved.rotation);
+
+    // 3. Measure anatomical width/height fit only when jaw is neutral
+    if (this.targetJawOpen < 0.08) {
+      const fit = measureFaceAspect(landmarks, solved, toRay);
+      this.targetAspectX = fit.aspectX;
+      this.targetAspectY = fit.aspectY;
+    }
+
     if (this.firstDetection) {
-      for (let i = 0; i < this.numLandmarks; i++) {
-        this.smoothWorldPoints[i].x = this.targetWorldPoints[i].x;
-        this.smoothWorldPoints[i].y = this.targetWorldPoints[i].y;
-        this.smoothWorldPoints[i].z = this.targetWorldPoints[i].z;
-      }
-      this.smoothX = this.targetX;
-      this.smoothY = this.targetY;
-      this.smoothZ = this.targetZ;
-      this.smoothPitch = this.targetPitch;
-      this.smoothYaw = this.targetYaw;
-      this.smoothRoll = this.targetRoll;
+      this.smoothPos.copy(this.targetPos);
+      this.smoothQuat.copy(this.targetQuat);
+      this.filterX.filter(this.targetPos.x, timestampMs);
+      this.filterY.filter(this.targetPos.y, timestampMs);
+      this.filterZ.filter(this.targetPos.z, timestampMs);
+      this.smoothAspectX = this.targetAspectX;
+      this.smoothAspectY = this.targetAspectY;
+      this.smoothSquintSubjL = this.targetSquintSubjL;
+      this.smoothSquintSubjR = this.targetSquintSubjR;
+      this.smoothBrowRaise = this.targetBrowRaise;
+      this.smoothJawOpen = this.targetJawOpen;
+      this.lastSlerpMs = timestampMs;
       this.firstDetection = false;
     }
+  }
+
+  getInterpolatedPose() {
+    if (!this.hasDetectedFace || this.firstDetection) {
+      return null;
+    }
+
+    const now = performance.now();
+    const dt = this.lastSlerpMs ? Math.max(0.001, (now - this.lastSlerpMs) / 1000.0) : 0.016;
+    this.lastSlerpMs = now;
+
+    // 1. One-Euro filtering on raw translation
+    this.smoothPos.set(
+      this.filterX.filter(this.targetPos.x, now),
+      this.filterY.filter(this.targetPos.y, now),
+      this.filterZ.filter(this.targetPos.z, now)
+    );
+
+    // 2. Velocity-adaptive Quaternion SLERP
+    const angDelta = this.smoothQuat.angleTo(this.targetQuat);
+    const angSpeed = angDelta / dt;
+    const rotAlpha = THREE.MathUtils.clamp(0.28 + angSpeed * 0.22, 0.28, 0.92);
+    this.smoothQuat.slerp(this.targetQuat, rotAlpha);
+
+    // 3. Slow anatomical aspect smoothing & expressive blendshape smoothing
+    this.smoothAspectX += (this.targetAspectX - this.smoothAspectX) * 0.08;
+    this.smoothAspectY += (this.targetAspectY - this.smoothAspectY) * 0.08;
+
+    this.smoothSquintSubjL += (this.targetSquintSubjL - this.smoothSquintSubjL) * 0.45;
+    this.smoothSquintSubjR += (this.targetSquintSubjR - this.smoothSquintSubjR) * 0.45;
+    this.smoothBrowRaise += (this.targetBrowRaise - this.smoothBrowRaise) * 0.35;
+    this.smoothJawOpen += (this.targetJawOpen - this.smoothJawOpen) * 0.50;
+
+    // 4. Exact mirror symmetry transformation (reflect across YZ plane when mirrored)
+    const outPose = this.isMirrored
+      ? mirrorPoseX(this.smoothPos, this.smoothQuat)
+      : { translation: this.smoothPos.clone(), rotation: this.smoothQuat.clone() };
+
+    const screenLeftSquint = this.isMirrored ? this.smoothSquintSubjL : this.smoothSquintSubjR;
+    const screenRightSquint = this.isMirrored ? this.smoothSquintSubjR : this.smoothSquintSubjL;
+
+    return {
+      position: outPose.translation,
+      quaternion: outPose.rotation,
+      distanceMeters: Math.abs(outPose.translation.z),
+      aspectFit: {
+        x: this.smoothAspectX,
+        y: this.smoothAspectY
+      },
+      jawOpen: this.smoothJawOpen,
+      browRaise: this.smoothBrowRaise,
+      squint: {
+        screenLeft: screenLeftSquint,
+        screenRight: screenRightSquint,
+        average: (screenLeftSquint + screenRightSquint) * 0.5
+      }
+    };
   }
 }

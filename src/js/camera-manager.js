@@ -160,6 +160,11 @@ export class CameraManager {
     }
   }
 
+  hasTorch() {
+    const track = this.getVideoTrack();
+    return Boolean(track?.getCapabilities?.()?.torch);
+  }
+
   getVideoTrack() {
     return this.stream?.getVideoTracks()?.[0] || null;
   }

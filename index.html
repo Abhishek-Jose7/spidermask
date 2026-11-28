@@ -3,28 +3,24 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Spider-Man PS4 AR Mask & Video Studio</title>
-  <meta name="description" content="Shoot ultra-smooth high definition videos with real-time 3D Spider-Man PS4 face mask tracking, depth perspective, dynamic expressive lenses, and suit switcher.">
+  <title>Spider-Mask Studio</title>
+  <meta name="description" content="Real-time 3D Spider-Man AR mask studio with metric depth tracking, expressive lenses, and HD capture.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  
-  <!-- Google Fonts: Rajdhani & Outfit for Marvel Stark-Tech HUD -->
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet">
-  
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
   <link rel="stylesheet" href="/src/css/main.css">
   <link rel="stylesheet" href="/src/css/hud.css">
 </head>
 <body>
   <div id="app" class="app-container">
-    <!-- Raw Camera Video (Processed in WebGL) -->
     <video id="cameraVideo" playsinline muted autoplay></video>
-
-    <!-- Main 3D WebGL Composite Canvas -->
     <canvas id="webglCanvas"></canvas>
 
-    <!-- Fullscreen Spider-Sense Animation Overlay -->
-    <div id="spiderSenseOverlay" class="spider-sense-overlay">
+    <!-- Subtle Spider-Sense Arc Overlay -->
+    <div id="spiderSenseOverlay" class="spider-sense-overlay" aria-hidden="true">
       <div class="sense-arcs">
         <span class="arc arc-1"></span>
         <span class="arc arc-2"></span>
@@ -33,30 +29,34 @@
     </div>
 
     <!-- Shutter Flash Overlay -->
-    <div id="flashOverlay" class="flash-overlay"></div>
+    <div id="flashOverlay" class="flash-overlay" aria-hidden="true"></div>
 
-    <!-- 3-2-1 Snapshot Countdown Overlay -->
-    <div id="countdownOverlay" class="countdown-overlay">
+    <!-- Photo Timer Countdown Overlay -->
+    <div id="countdownOverlay" class="countdown-overlay" aria-hidden="true">
       <div id="countdownNumber" class="countdown-number">3</div>
     </div>
 
-    <!-- Marvel Spider-Man PS4 HUD Interface -->
+    <!-- Minimalist Studio Interface -->
     <div class="hud-interface">
-      <!-- Top Status Header -->
       <header class="hud-header">
         <div class="header-left">
-          <div class="spider-logo-badge">
-            <img src="/favicon.svg" alt="Spider Logo" class="logo-icon">
-          </div>
-          <div class="title-group">
-            <h1 class="hud-title">SPIDER-MAN <span class="accent-text">AR STUDIO</span></h1>
-            <div class="hud-subtitle">DYNAMIC CLOTH FABRIC MASK // 468-POINT TRACKING</div>
+          <div class="brand-pill">
+            <svg class="brand-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>
+              <circle cx="12" cy="12" r="4"/>
+            </svg>
+            <span class="brand-name">Spider-Mask</span>
+            <span class="pill-divider"></span>
+            <span id="trackingStatus" class="status-indicator searching">
+              <span class="status-dot"></span>
+              <span class="status-text">Align face</span>
+            </span>
           </div>
         </div>
 
         <div class="header-center">
-          <div id="trackingStatus" class="status-badge searching">SEARCHING FOR PETER PARKER...</div>
-          <div id="recBadge" class="rec-badge">
+          <div id="recBadge" class="rec-badge" role="status" aria-live="polite">
             <span class="rec-dot"></span>
             <span class="rec-text">REC</span>
             <span id="recTimer" class="rec-timer">00:00</span>
@@ -64,124 +64,193 @@
         </div>
 
         <div class="header-right">
-          <div id="fpsCounter" class="hud-metric">60 FPS</div>
-          <button id="btnFlipCamera" class="hud-btn" title="Flip Front/Back Camera" aria-label="Flip Camera">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0-4.418-3.582-8-8-8s-8 3.582-8 8v2"/><path d="M4 14c0 4.418 3.582 8 8 8s8-3.582 8-8v-2"/><path d="m8 6-4 4-4-4"/><path d="m16 18 4-4 4 4"/></svg>
-          </button>
-          <button id="btnToggleMirror" class="hud-btn active" title="Toggle Mirror Mode" aria-label="Toggle Mirror">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m14 18 4-4-4-4"/><path d="m10 6-4 4 4 4"/><line x1="12" y1="2" x2="12" y2="22"/></svg>
-          </button>
-          <button id="btnToggleTorch" class="hud-btn" title="Flashlight Torch" aria-label="Toggle Flashlight">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          </button>
-          <button id="btnSettings" class="hud-btn" title="Suit Calibration & Adjustments" aria-label="Open Settings">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
+          <div class="toolbar-pill">
+            <button id="btnToggleMirror" class="tool-btn active" title="Mirror View (M)" aria-label="Toggle Mirror View">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/>
+                <path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/>
+                <line x1="12" y1="2" x2="12" y2="22"/>
+              </svg>
+            </button>
+            <button id="btnFlipCamera" class="tool-btn" title="Switch Camera (C)" aria-label="Switch Camera">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 0 1 15-6.7L21 8"/>
+                <path d="M21 3v5h-5"/>
+                <path d="M21 12a9 9 0 0 1-15 6.7L3 16"/>
+                <path d="M3 21v-5h5"/>
+              </svg>
+            </button>
+            <button id="btnToggleTorch" class="tool-btn hidden" title="Toggle Flash" aria-label="Toggle Flash">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+              </svg>
+            </button>
+            <button id="btnToggleSound" class="tool-btn active" title="Sound Effects" aria-label="Toggle Sound Effects">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              </svg>
+            </button>
+            <span class="pill-divider"></span>
+            <button id="btnSettings" class="tool-btn" title="Calibration & Fit" aria-label="Open Calibration">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="21" x2="4" y2="14"/>
+                <line x1="4" y1="10" x2="4" y2="3"/>
+                <line x1="12" y1="21" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12" y2="3"/>
+                <line x1="20" y1="21" x2="20" y2="16"/>
+                <line x1="20" y1="12" x2="20" y2="3"/>
+                <line x1="2" y1="14" x2="6" y2="14"/>
+                <line x1="10" y1="8" x2="14" y2="8"/>
+                <line x1="18" y1="16" x2="22" y2="16"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
-      <!-- Center Reticle Area (Target HUD Grid) -->
-      <div class="hud-center-reticle">
-        <div class="reticle-corner top-left"></div>
-        <div class="reticle-corner top-right"></div>
-        <div class="reticle-corner bottom-left"></div>
-        <div class="reticle-corner bottom-right"></div>
-      </div>
+      <!-- Subtle Face Alignment Prompt (vanishes when locked) -->
+      <div id="alignHint" class="align-hint">Position face in view to fit mask</div>
 
-      <!-- Bottom Control Center -->
+      <!-- Bottom Studio Dock -->
       <footer class="hud-footer">
-        <!-- Suit Selector Chips -->
-        <div class="suit-selector-wrapper">
-          <div class="suit-selector-label">SUIT MODULE</div>
-          <div id="suitContainer" class="suit-container">
-            <!-- Rendered by JS -->
-          </div>
-        </div>
+        <div id="suitContainer" class="suit-container" role="tablist" aria-label="Suit Presets"></div>
 
-        <!-- Main Studio Action Controls -->
         <div class="action-controls">
-          <!-- Spider Sense Quick Button -->
-          <button id="btnSpiderSense" class="action-btn secondary-action" title="Trigger Spider-Sense (Key: S)" aria-label="Spider-Sense">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4"/><path d="m4.93 4.93 2.83 2.83"/><path d="M2 12h4"/><path d="m4.93 19.07 2.83-2.83"/><path d="M12 22v-4"/><path d="m19.07 19.07-2.83-2.83"/><path d="M22 12h-4"/><path d="m19.07 4.93-2.83 2.83"/><circle cx="12" cy="12" r="3"/></svg>
-            <span>SENSE</span>
+          <button id="btnSpiderSense" class="action-btn" title="Trigger Spider-Sense (S)" aria-label="Trigger Spider-Sense">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3-7 10-7 10 7 10 7"/>
+              <path d="M5.5 14.5s2.2-4.5 6.5-4.5 6.5 4.5 6.5 4.5"/>
+              <circle cx="12" cy="15" r="1.5"/>
+            </svg>
+            <span>Sense</span>
           </button>
 
-          <!-- Big Record Video Button -->
-          <button id="btnRecord" class="record-btn" title="Start/Stop Video Recording (Spacebar)" aria-label="Record Video">
-            <div class="record-btn-inner">
+          <button id="btnRecord" class="record-btn" title="Record Video (Space)" aria-label="Start or Stop Video Recording">
+            <span class="record-btn-inner">
               <span class="record-shape"></span>
-            </div>
-            <div class="record-pulse-ring"></div>
+            </span>
           </button>
 
-          <!-- Photo Snapshot Button -->
-          <button id="btnSnapshot" class="action-btn secondary-action" title="Take HD Photo (Key: P)" aria-label="Take Photo">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-            <span>PHOTO</span>
+          <button id="btnSnapshot" class="action-btn" title="Take Snapshot (P)" aria-label="Take Photo Snapshot">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+            <span>Photo</span>
           </button>
         </div>
       </footer>
     </div>
 
-    <!-- Calibration / Settings Drawer -->
-    <aside id="settingsDrawer" class="settings-drawer">
+    <!-- Calibration Drawer -->
+    <aside id="settingsDrawer" class="settings-drawer" aria-label="Mask Calibration">
       <div class="drawer-header">
-        <div class="drawer-title-group">
-          <h2 class="drawer-title">MASK CALIBRATION</h2>
-          <span class="drawer-subtitle">STARK INTERFACE ADJUSTMENTS</span>
+        <div>
+          <h2 class="drawer-title">Calibration</h2>
+          <p class="drawer-subtitle">3D fit, depth & camera optics</p>
         </div>
-        <button id="btnCloseSettings" class="close-btn" aria-label="Close Calibration">&times;</button>
+        <button id="btnCloseSettings" class="close-btn" aria-label="Close Calibration">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
       </div>
 
       <div class="drawer-body">
-        <div class="slider-group">
-          <div class="slider-header">
-            <label for="sliderScale">Mask Overall Scale</label>
-            <span class="slider-val">Full-Head Fit</span>
+        <div class="drawer-section">
+          <div class="section-label">Fit & Alignment</div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="sliderScale">Mask Scale</label>
+              <span id="valScale" class="slider-val">100%</span>
+            </div>
+            <input id="sliderScale" type="range" min="0.85" max="1.20" step="0.01" value="1.00">
           </div>
-          <input id="sliderScale" type="range" min="0.6" max="2.2" step="0.01" value="1.0">
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="sliderOffsetY">Vertical Offset</label>
+              <span id="valOffsetY" class="slider-val">0.00</span>
+            </div>
+            <input id="sliderOffsetY" type="range" min="-0.25" max="0.25" step="0.01" value="0.00">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="sliderOffsetZ">Depth Snugness</label>
+              <span id="valOffsetZ" class="slider-val">0.00</span>
+            </div>
+            <input id="sliderOffsetZ" type="range" min="-0.15" max="0.15" step="0.01" value="0.00">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="sliderFov">Camera FOV</label>
+              <span id="valFov" class="slider-val">52°</span>
+            </div>
+            <input id="sliderFov" type="range" min="40" max="68" step="1" value="52">
+          </div>
         </div>
 
-        <div class="slider-group">
-          <div class="slider-header">
-            <label for="sliderOffsetY">Vertical Alignment (Y-Offset)</label>
-            <span class="slider-val">Eye Level</span>
+        <div class="drawer-section">
+          <div class="section-label">Expression & Capture</div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <label for="sliderSquint">Lens Squint Response</label>
+              <span id="valSquint" class="slider-val">1.15x</span>
+            </div>
+            <input id="sliderSquint" type="range" min="0.50" max="2.00" step="0.05" value="1.15">
           </div>
-          <input id="sliderOffsetY" type="range" min="-0.4" max="0.4" step="0.01" value="0.0">
+
+          <label class="toggle-row" for="toggleJawFlex">
+            <span>Dynamic Jaw Cloth Flex</span>
+            <input id="toggleJawFlex" type="checkbox" checked>
+            <span class="toggle-track"></span>
+          </label>
+
+          <label class="toggle-row" for="togglePhotoTimer">
+            <span>3s Photo Timer</span>
+            <input id="togglePhotoTimer" type="checkbox">
+            <span class="toggle-track"></span>
+          </label>
         </div>
 
-        <div class="slider-group">
-          <div class="slider-header">
-            <label for="sliderClothDepth">Cloth Snugness & Cowl Depth</label>
-            <span class="slider-val">Snug Fit</span>
+        <div class="telemetry-grid">
+          <div class="telemetry-cell">
+            <span class="telemetry-label">Render</span>
+            <span id="fpsCounter" class="telemetry-value">60 fps</span>
           </div>
-          <input id="sliderClothDepth" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
-        </div>
-
-        <div class="slider-group">
-          <div class="slider-header">
-            <label for="sliderSquint">Eye Squint Responsiveness</label>
-            <span class="slider-val">Sensitivity</span>
+          <div class="telemetry-cell">
+            <span class="telemetry-label">Distance</span>
+            <span id="distanceReadout" class="telemetry-value">--</span>
           </div>
-          <input id="sliderSquint" type="range" min="0.5" max="2.5" step="0.05" value="1.2">
         </div>
 
         <div class="calibration-actions">
-          <button id="btnResetCalibration" class="hud-action-btn secondary">RESET TO DEFAULT</button>
+          <button id="btnResetCalibration" class="hud-action-btn secondary">Reset Defaults</button>
         </div>
       </div>
     </aside>
 
     <!-- Video Playback & Save Modal -->
-    <div id="videoReviewModal" class="review-modal">
+    <div id="videoReviewModal" class="review-modal" role="dialog" aria-modal="true" aria-label="Video Capture Review">
       <div class="modal-backdrop"></div>
       <div class="modal-card">
         <div class="modal-header">
-          <div class="modal-title-group">
-            <span class="modal-tag">RECORDING COMPLETE</span>
-            <h2 class="modal-title">SPIDER-MAN HD VIDEO CAPTURE</h2>
+          <div>
+            <span class="modal-tag">Recording</span>
+            <h2 class="modal-title">Video Capture</h2>
           </div>
-          <button id="btnCloseVideoModal" class="close-btn" aria-label="Close Modal">&times;</button>
+          <button id="btnCloseVideoModal" class="close-btn" aria-label="Close Video Preview">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
         </div>
 
         <div class="video-preview-wrapper">
@@ -190,58 +259,59 @@
 
         <div class="video-metrics-bar">
           <div class="metric-item">
-            <span class="metric-label">DURATION</span>
-            <span id="statDuration" class="metric-value">00:15</span>
+            <span class="metric-label">Duration</span>
+            <span id="statDuration" class="metric-value">00:00</span>
           </div>
           <div class="metric-item">
-            <span class="metric-label">FILE SIZE</span>
-            <span id="statSize" class="metric-value">4.2 MB</span>
+            <span class="metric-label">Size</span>
+            <span id="statSize" class="metric-value">0.0 MB</span>
           </div>
           <div class="metric-item">
-            <span class="metric-label">QUALITY</span>
-            <span id="statQuality" class="metric-value">1080p 60FPS</span>
+            <span class="metric-label">Output</span>
+            <span id="statQuality" class="metric-value">HD 60fps</span>
           </div>
         </div>
 
         <div class="modal-actions">
-          <button id="btnRetakeVideo" class="hud-action-btn secondary">RETAKE</button>
-          <button id="btnShareVideo" class="hud-action-btn secondary">SHARE</button>
-          <button id="btnDownloadVideo" class="hud-action-btn primary">SAVE & DOWNLOAD VIDEO</button>
+          <button id="btnRetakeVideo" class="hud-action-btn secondary">Retake</button>
+          <button id="btnShareVideo" class="hud-action-btn secondary">Share</button>
+          <button id="btnDownloadVideo" class="hud-action-btn primary">Save Video</button>
         </div>
       </div>
     </div>
 
     <!-- Photo Preview Modal -->
-    <div id="photoPreviewModal" class="review-modal">
+    <div id="photoPreviewModal" class="review-modal" role="dialog" aria-modal="true" aria-label="Photo Capture Review">
       <div class="modal-backdrop"></div>
       <div class="modal-card">
         <div class="modal-header">
-          <div class="modal-title-group">
-            <span class="modal-tag">SNAPSHOT READY</span>
-            <h2 class="modal-title">HD PHOTO CAPTURE</h2>
+          <div>
+            <span class="modal-tag">Snapshot</span>
+            <h2 class="modal-title">Photo Capture</h2>
           </div>
-          <button id="btnClosePhotoModal" class="close-btn" aria-label="Close Modal">&times;</button>
+          <button id="btnClosePhotoModal" class="close-btn" aria-label="Close Photo Preview">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
         </div>
 
         <div class="photo-preview-wrapper">
-          <img id="reviewPhotoImage" src="" alt="Captured Spider-Man Photo">
+          <img id="reviewPhotoImage" src="" alt="Captured Spider-Mask Photo">
         </div>
 
         <div class="modal-actions">
-          <button id="btnDownloadPhoto" class="hud-action-btn primary">DOWNLOAD PHOTO</button>
+          <button id="btnRetakePhoto" class="hud-action-btn secondary">Discard</button>
+          <button id="btnDownloadPhoto" class="hud-action-btn primary">Save Photo</button>
         </div>
       </div>
     </div>
 
-    <!-- Loading Overlay with Spider-Themed Spinner -->
+    <!-- Minimalist Loading Screen -->
     <div id="loadingOverlay" class="loading-overlay active">
-      <div class="spider-loader">
-        <div class="loader-ring ring-1"></div>
-        <div class="loader-ring ring-2"></div>
-        <img src="/favicon.svg" alt="Loading Spider Logo" class="loader-logo">
-      </div>
-      <div id="loadingText" class="loading-text">Initializing Spider-Man AR Experience...</div>
-      <div class="loading-bar"><div class="bar-fill"></div></div>
+      <div class="loader-spinner"></div>
+      <div id="loadingText" class="loading-text">Initializing Studio...</div>
     </div>
   </div>
 

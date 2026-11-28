@@ -1,4 +1,4 @@
-// Spider-Man PS4 HUD UI Controller & Interactivity
+// Minimalist Studio HUD Controller & Calibration Bindings
 
 import { audioFX } from './audio-fx.js';
 import { SUIT_PRESETS } from './suit-manager.js';
@@ -7,8 +7,9 @@ export class UIController {
   constructor(app) {
     this.app = app;
     this.countdownTimer = null;
-    this.isCalibrating = false;
     this.lastRecordedData = null;
+    this.lastPhotoData = null;
+    this.usePhotoTimer = false;
   }
 
   init() {
@@ -18,18 +19,17 @@ export class UIController {
   }
 
   bindElements() {
-    // Buttons
     this.btnRecord = document.getElementById('btnRecord');
     this.btnSnapshot = document.getElementById('btnSnapshot');
     this.btnFlipCamera = document.getElementById('btnFlipCamera');
     this.btnToggleMirror = document.getElementById('btnToggleMirror');
     this.btnToggleTorch = document.getElementById('btnToggleTorch');
+    this.btnToggleSound = document.getElementById('btnToggleSound');
     this.btnSpiderSense = document.getElementById('btnSpiderSense');
     this.btnSettings = document.getElementById('btnSettings');
     this.btnCloseSettings = document.getElementById('btnCloseSettings');
     this.btnResetCalibration = document.getElementById('btnResetCalibration');
 
-    // Drawers & Modals
     this.settingsDrawer = document.getElementById('settingsDrawer');
     this.videoReviewModal = document.getElementById('videoReviewModal');
     this.photoPreviewModal = document.getElementById('photoPreviewModal');
@@ -39,8 +39,8 @@ export class UIController {
     this.countdownOverlay = document.getElementById('countdownOverlay');
     this.countdownNumber = document.getElementById('countdownNumber');
     this.flashOverlay = document.getElementById('flashOverlay');
+    this.alignHint = document.getElementById('alignHint');
 
-    // Video Modal Elements
     this.reviewVideoPlayer = document.getElementById('reviewVideoPlayer');
     this.btnDownloadVideo = document.getElementById('btnDownloadVideo');
     this.btnShareVideo = document.getElementById('btnShareVideo');
@@ -50,107 +50,133 @@ export class UIController {
     this.statSize = document.getElementById('statSize');
     this.statQuality = document.getElementById('statQuality');
 
-    // Photo Modal Elements
     this.reviewPhotoImage = document.getElementById('reviewPhotoImage');
     this.btnDownloadPhoto = document.getElementById('btnDownloadPhoto');
+    this.btnRetakePhoto = document.getElementById('btnRetakePhoto');
     this.btnClosePhotoModal = document.getElementById('btnClosePhotoModal');
 
-    // HUD Status Readouts
     this.fpsCounter = document.getElementById('fpsCounter');
+    this.distanceReadout = document.getElementById('distanceReadout');
     this.trackingStatus = document.getElementById('trackingStatus');
+    this.trackingStatusText = this.trackingStatus?.querySelector('.status-text');
     this.recBadge = document.getElementById('recBadge');
     this.recTimer = document.getElementById('recTimer');
     this.suitContainer = document.getElementById('suitContainer');
 
-    // Calibration Sliders
     this.sliderScale = document.getElementById('sliderScale');
     this.sliderOffsetY = document.getElementById('sliderOffsetY');
-    this.sliderClothDepth = document.getElementById('sliderClothDepth');
+    this.sliderOffsetZ = document.getElementById('sliderOffsetZ');
+    this.sliderFov = document.getElementById('sliderFov');
     this.sliderSquint = document.getElementById('sliderSquint');
+
+    this.valScale = document.getElementById('valScale');
+    this.valOffsetY = document.getElementById('valOffsetY');
+    this.valOffsetZ = document.getElementById('valOffsetZ');
+    this.valFov = document.getElementById('valFov');
+    this.valSquint = document.getElementById('valSquint');
+
+    this.toggleJawFlex = document.getElementById('toggleJawFlex');
+    this.togglePhotoTimer = document.getElementById('togglePhotoTimer');
   }
 
   bindEvents() {
-    // Record Button
     this.btnRecord?.addEventListener('click', () => {
-      audioFX.playUIBeep(500, 0.08);
+      audioFX.playUIBeep(520, 0.06);
       this.app.toggleRecording();
     });
 
-    // Snapshot Button
     this.btnSnapshot?.addEventListener('click', () => {
-      this.startSnapshotCountdown();
+      if (this.usePhotoTimer) {
+        this.startSnapshotCountdown();
+      } else {
+        this.triggerShutterFlash();
+        this.capturePhoto();
+      }
     });
 
-    // Flip Camera Button
     this.btnFlipCamera?.addEventListener('click', async () => {
       audioFX.playWebShoot();
       this.btnFlipCamera.classList.add('spin');
       await this.app.flipCamera();
-      setTimeout(() => this.btnFlipCamera.classList.remove('spin'), 500);
+      setTimeout(() => this.btnFlipCamera.classList.remove('spin'), 450);
     });
 
-    // Mirror Toggle Button
     this.btnToggleMirror?.addEventListener('click', () => {
-      audioFX.playUIBeep(700, 0.05);
+      audioFX.playUIBeep(680, 0.05);
       const isMirrored = this.app.toggleMirror();
-      this.btnToggleMirror.classList.toggle('active', isMirrored);
+      this.syncMirrorButton(isMirrored);
     });
 
-    // Torch Button
     this.btnToggleTorch?.addEventListener('click', async () => {
-      audioFX.playUIBeep(800, 0.05);
+      audioFX.playUIBeep(760, 0.05);
       const isTorchOn = await this.app.toggleTorch();
       this.btnToggleTorch.classList.toggle('active', isTorchOn);
     });
 
-    // Spider Sense Trigger Button
+    this.btnToggleSound?.addEventListener('click', () => {
+      audioFX.enabled = !audioFX.enabled;
+      this.btnToggleSound.classList.toggle('active', audioFX.enabled);
+      if (audioFX.enabled) audioFX.playUIBeep(640, 0.05);
+    });
+
     this.btnSpiderSense?.addEventListener('click', () => {
       this.triggerSpiderSense();
     });
 
-    // Settings Drawer
     this.btnSettings?.addEventListener('click', () => {
-      audioFX.playUIBeep(600, 0.05);
-      this.settingsDrawer?.classList.add('open');
+      audioFX.playUIBeep(580, 0.04);
+      const isOpen = this.settingsDrawer?.classList.toggle('open');
+      this.btnSettings.classList.toggle('active', Boolean(isOpen));
     });
 
     this.btnCloseSettings?.addEventListener('click', () => {
-      audioFX.playUIBeep(400, 0.05);
+      audioFX.playUIBeep(420, 0.04);
       this.settingsDrawer?.classList.remove('open');
+      this.btnSettings?.classList.remove('active');
     });
 
     // Calibration Sliders
     this.sliderScale?.addEventListener('input', (e) => {
-      this.app.maskRenderer.calibration.scale = parseFloat(e.target.value);
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.scale = v;
+      if (this.valScale) this.valScale.textContent = `${Math.round(v * 100)}%`;
     });
 
     this.sliderOffsetY?.addEventListener('input', (e) => {
-      this.app.maskRenderer.calibration.offsetY = parseFloat(e.target.value);
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.offsetY = v;
+      if (this.valOffsetY) this.valOffsetY.textContent = v.toFixed(2);
     });
 
-    this.sliderClothDepth?.addEventListener('input', (e) => {
-      this.app.maskRenderer.calibration.clothDepth = parseFloat(e.target.value);
+    this.sliderOffsetZ?.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.offsetZ = v;
+      if (this.valOffsetZ) this.valOffsetZ.textContent = v.toFixed(2);
+    });
+
+    this.sliderFov?.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.setFov(v);
+      if (this.valFov) this.valFov.textContent = `${Math.round(v)}°`;
     });
 
     this.sliderSquint?.addEventListener('input', (e) => {
-      this.app.maskRenderer.calibration.squintSensitivity = parseFloat(e.target.value);
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.squintSensitivity = v;
+      if (this.valSquint) this.valSquint.textContent = `${v.toFixed(2)}x`;
     });
 
-    // Reset Calibration
+    this.toggleJawFlex?.addEventListener('change', (e) => {
+      this.app.maskRenderer.calibration.jawFlex = e.target.checked;
+    });
+
+    this.togglePhotoTimer?.addEventListener('change', (e) => {
+      this.usePhotoTimer = e.target.checked;
+    });
+
     this.btnResetCalibration?.addEventListener('click', () => {
-      audioFX.playUIBeep(440, 0.1);
-      this.app.maskRenderer.calibration = {
-        scale: 1.0,
-        offsetX: 0.0,
-        offsetY: 0.0,
-        offsetZ: 0.0,
-        clothDepth: 1.0,
-        squintSensitivity: 1.2
-      };
-      if (this.sliderScale) this.sliderScale.value = 1.0;
-      if (this.sliderOffsetY) this.sliderOffsetY.value = 0.0;
-      if (this.sliderClothDepth) this.sliderClothDepth.value = 1.0;
-      if (this.sliderSquint) this.sliderSquint.value = 1.2;
+      audioFX.playUIBeep(480, 0.06);
+      this.resetCalibration();
     });
 
     // Video Modal Actions
@@ -163,19 +189,13 @@ export class UIController {
 
     this.btnShareVideo?.addEventListener('click', () => {
       if (this.lastRecordedData) {
-        audioFX.playUIBeep(900, 0.08);
+        audioFX.playUIBeep(860, 0.06);
         this.app.videoRecorder.shareFile(this.lastRecordedData.blob, this.lastRecordedData.filename);
       }
     });
 
-    this.btnRetakeVideo?.addEventListener('click', () => {
-      audioFX.playUIBeep(500, 0.05);
-      this.closeVideoModal();
-    });
-
-    this.btnCloseVideoModal?.addEventListener('click', () => {
-      this.closeVideoModal();
-    });
+    this.btnRetakeVideo?.addEventListener('click', () => this.closeVideoModal());
+    this.btnCloseVideoModal?.addEventListener('click', () => this.closeVideoModal());
 
     // Photo Modal Actions
     this.btnDownloadPhoto?.addEventListener('click', () => {
@@ -185,23 +205,70 @@ export class UIController {
       }
     });
 
-    this.btnClosePhotoModal?.addEventListener('click', () => {
-      this.photoPreviewModal?.classList.remove('active');
-    });
+    this.btnRetakePhoto?.addEventListener('click', () => this.photoPreviewModal?.classList.remove('active'));
+    this.btnClosePhotoModal?.addEventListener('click', () => this.photoPreviewModal?.classList.remove('active'));
 
     // Keyboard Shortcuts
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !e.target.matches('input, textarea')) {
+      if (e.target.matches('input, textarea')) return;
+      if (e.code === 'Space') {
         e.preventDefault();
         this.app.toggleRecording();
       } else if (e.key === 'c' || e.key === 'C') {
         this.app.flipCamera();
+      } else if (e.key === 'm' || e.key === 'M') {
+        const m = this.app.toggleMirror();
+        this.syncMirrorButton(m);
       } else if (e.key === 's' || e.key === 'S') {
         this.triggerSpiderSense();
       } else if (e.key === 'p' || e.key === 'P') {
-        this.startSnapshotCountdown();
+        if (this.usePhotoTimer) this.startSnapshotCountdown();
+        else {
+          this.triggerShutterFlash();
+          this.capturePhoto();
+        }
+      } else if (e.key === 'Escape') {
+        this.settingsDrawer?.classList.remove('open');
+        this.btnSettings?.classList.remove('active');
+        this.closeVideoModal();
+        this.photoPreviewModal?.classList.remove('active');
       }
     });
+  }
+
+  resetCalibration() {
+    this.app.maskRenderer.calibration = {
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+      offsetZ: 0.0,
+      squintSensitivity: 1.15,
+      jawFlex: true
+    };
+    this.app.maskRenderer.setFov(52);
+
+    if (this.sliderScale) this.sliderScale.value = '1.00';
+    if (this.sliderOffsetY) this.sliderOffsetY.value = '0.00';
+    if (this.sliderOffsetZ) this.sliderOffsetZ.value = '0.00';
+    if (this.sliderFov) this.sliderFov.value = '52';
+    if (this.sliderSquint) this.sliderSquint.value = '1.15';
+
+    if (this.valScale) this.valScale.textContent = '100%';
+    if (this.valOffsetY) this.valOffsetY.textContent = '0.00';
+    if (this.valOffsetZ) this.valOffsetZ.textContent = '0.00';
+    if (this.valFov) this.valFov.textContent = '52°';
+    if (this.valSquint) this.valSquint.textContent = '1.15x';
+    if (this.toggleJawFlex) this.toggleJawFlex.checked = true;
+  }
+
+  syncMirrorButton(isMirrored) {
+    this.btnToggleMirror?.classList.toggle('active', Boolean(isMirrored));
+  }
+
+  syncTorchVisibility(supported) {
+    if (this.btnToggleTorch) {
+      this.btnToggleTorch.classList.toggle('hidden', !supported);
+    }
   }
 
   renderSuitSelector() {
@@ -212,15 +279,18 @@ export class UIController {
       const chip = document.createElement('button');
       chip.className = `suit-chip ${suit.id === 'classic' ? 'active' : ''}`;
       chip.dataset.suitId = suit.id;
+      chip.title = suit.subtitle;
       chip.innerHTML = `
-        <span class="suit-badge" style="background: ${suit.colorHex}; border-color: ${suit.accentHex};"></span>
-        <span class="suit-label">${suit.name.split(' ')[0]}</span>
+        <span class="suit-badge" style="background:${suit.swatchColor}; border-color:${suit.swatchAccent};"></span>
+        <span>${suit.name}</span>
       `;
 
       chip.addEventListener('click', () => {
         audioFX.playSuitSwitch();
-        document.querySelectorAll('.suit-chip').forEach(c => c.classList.remove('active'));
+        this.suitContainer.querySelectorAll('.suit-chip').forEach((c) => c.classList.remove('active'));
         chip.classList.add('active');
+        const targetScroll = chip.offsetLeft - (this.suitContainer.clientWidth - chip.clientWidth) * 0.5;
+        this.suitContainer.scrollTo({ left: Math.max(0, targetScroll), behavior: 'smooth' });
         this.app.setSuit(suit.id);
       });
 
@@ -232,12 +302,9 @@ export class UIController {
     audioFX.playSpiderSense();
     if (this.spiderSenseOverlay) {
       this.spiderSenseOverlay.classList.remove('animate');
-      // Force reflow
       void this.spiderSenseOverlay.offsetWidth;
       this.spiderSenseOverlay.classList.add('animate');
-      setTimeout(() => {
-        this.spiderSenseOverlay.classList.remove('animate');
-      }, 1200);
+      setTimeout(() => this.spiderSenseOverlay.classList.remove('animate'), 1050);
     }
   }
 
@@ -269,16 +336,13 @@ export class UIController {
     audioFX.playShutter();
     if (this.flashOverlay) {
       this.flashOverlay.classList.add('flash');
-      setTimeout(() => {
-        this.flashOverlay.classList.remove('flash');
-      }, 350);
+      setTimeout(() => this.flashOverlay.classList.remove('flash'), 300);
     }
   }
 
   capturePhoto() {
     const photo = this.app.videoRecorder.takeSnapshot();
     if (!photo) return;
-
     this.lastPhotoData = photo;
     if (this.reviewPhotoImage) {
       this.reviewPhotoImage.src = photo.dataUrl;
@@ -311,8 +375,7 @@ export class UIController {
     }
     if (this.statDuration) this.statDuration.textContent = data.formattedDuration;
     if (this.statSize) this.statSize.textContent = `${data.sizeMB} MB`;
-    if (this.statQuality) this.statQuality.textContent = '1080p 60FPS HD';
-
+    if (this.statQuality) this.statQuality.textContent = 'HD 60fps';
     this.videoReviewModal?.classList.add('active');
   }
 
@@ -324,21 +387,28 @@ export class UIController {
     this.videoReviewModal?.classList.remove('active');
   }
 
-  updateTrackingStatus(hasFace, confidence = 100) {
+  updateTrackingStatus(poseData) {
+    const hasFace = Boolean(poseData);
     if (this.trackingStatus) {
-      if (hasFace) {
-        this.trackingStatus.textContent = `TARGET LOCKED [${confidence}%]`;
-        this.trackingStatus.className = 'status-badge locked';
-      } else {
-        this.trackingStatus.textContent = 'SEARCHING FOR PETER PARKER...';
-        this.trackingStatus.className = 'status-badge searching';
-      }
+      this.trackingStatus.classList.toggle('locked', hasFace);
+      this.trackingStatus.classList.toggle('searching', !hasFace);
+    }
+    if (this.trackingStatusText) {
+      this.trackingStatusText.textContent = hasFace ? 'Locked' : 'Align face';
+    }
+    if (this.alignHint) {
+      this.alignHint.classList.toggle('visible', !hasFace && !this.loadingOverlay?.classList.contains('active'));
+    }
+    if (this.distanceReadout) {
+      this.distanceReadout.textContent = hasFace && poseData.distanceMeters
+        ? `${poseData.distanceMeters.toFixed(2)} m`
+        : '--';
     }
   }
 
   updateFPS(fps) {
     if (this.fpsCounter) {
-      this.fpsCounter.textContent = `${fps} FPS`;
+      this.fpsCounter.textContent = `${fps} fps`;
     }
   }
 
