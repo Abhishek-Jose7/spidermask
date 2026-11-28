@@ -75,7 +75,7 @@ export class FaceTracker {
     this.isMirrored = true;
     this.canvasWidth = 1280;
     this.canvasHeight = 720;
-    this.cameraFov = 52;
+    this.cameraFov = 62;
 
     // Raw Solved Pose (in un-mirrored camera space)
     this.rawPose = null;

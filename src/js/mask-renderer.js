@@ -36,13 +36,20 @@ export class MaskRenderer {
       offsetY: 0.0,
       offsetZ: 0.0,
       clothConform: 0.90,
+      headCoverage: 1.08,
       squintSensitivity: 1.15,
       jawFlex: true
     };
 
     this.isLoaded = false;
     this.isMirrored = true;
-    this.fov = 52;
+    this.fov = 62;
+
+    this._neckEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    this._neckTorsoQuat = new THREE.Quaternion();
+    this._neckLocalQuat = new THREE.Quaternion();
+    this._neckMat4 = new THREE.Matrix4();
+    this._neckMat3 = new THREE.Matrix3();
 
     this.lastCanvasW = 0;
     this.lastCanvasH = 0;
@@ -306,7 +313,21 @@ export class MaskRenderer {
       );
     }
 
-    // 3. Update GPU cloth/jaw/shutter morph uniforms
+    // 3. Compute adaptive cervical counter-rotation so neck bends smoothly toward torso
+    this._neckEuler.setFromQuaternion(poseData.quaternion, 'YXZ');
+    this._neckTorsoQuat.setFromEuler(
+      this._neckEuler.set(
+        this._neckEuler.x * 0.40,
+        this._neckEuler.y * 0.50,
+        this._neckEuler.z * 0.22,
+        'YXZ'
+      )
+    );
+    this._neckLocalQuat.copy(poseData.quaternion).invert().multiply(this._neckTorsoQuat);
+    this._neckMat4.makeRotationFromQuaternion(this._neckLocalQuat);
+    this._neckMat3.setFromMatrix4(this._neckMat4);
+
+    // 4. Update GPU cloth/jaw/shutter/neck morph uniforms
     const sens = this.calibration.squintSensitivity;
     const sqL = poseData.squint ? Math.min(1.0, poseData.squint.screenLeft * sens) : 0;
     const sqR = poseData.squint ? Math.min(1.0, poseData.squint.screenRight * sens) : 0;
@@ -317,6 +338,8 @@ export class MaskRenderer {
       aspectX: poseData.aspectFit?.x || 1.0,
       aspectY: poseData.aspectFit?.y || 1.0,
       clothConform: this.calibration.clothConform,
+      headCoverage: this.calibration.headCoverage,
+      neckCounterMat: this._neckMat3,
       ctrlDeltas: poseData.ctrlDeltas || null,
       squintLeft: sqL,
       squintRight: sqR,

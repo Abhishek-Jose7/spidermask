@@ -1,4 +1,4 @@
-// Spider-Man PS4 Suit Presets, PBR Materials & 32-Point GPU Cloth Skinning Shaders
+// Spider-Man PS4 Suit Presets, PBR Materials, Cranial/Neck Adaptive Rig & 32-Point Cloth Skinning
 
 import * as THREE from 'three';
 import { CLOTH_CONTROL_IDS, CLOTH_CONTROL_POINTS } from './pose-solver.js';
@@ -8,11 +8,9 @@ const GLB_OFFSET_Y = -0.226;
 const GLB_OFFSET_Z = -0.046;
 const METERS_TO_GLB = 1.0 / GLB_TO_METERS;
 
-// Canonical eye centers in meters (from EYES/S_OUT geometry transformed by GLB_TO_METERS)
 const CANON_EYE_LEFT = new THREE.Vector3(-0.0494, 0.0260, 0.0537);
 const CANON_EYE_RIGHT = new THREE.Vector3(0.0494, 0.0260, 0.0537);
 
-// Jaw/mouth control indices inside CLOTH_CONTROL_IDS (indices 4, 5 and 20..27)
 const JAW_CTRL_INDICES = new Set([4, 5, 20, 21, 22, 23, 24, 25, 26, 27]);
 
 export const SUIT_PRESETS = {
@@ -183,8 +181,10 @@ function createSpandexBumpTexture() {
 function createLuminanceMap(sourceTexture) {
   if (!sourceTexture || !sourceTexture.image || typeof document === 'undefined') return null;
   const img = sourceTexture.image;
-  const w = img.width || 1024;
-  const h = img.height || 1024;
+  const maxDim = 1024;
+  const scale = Math.min(1, maxDim / Math.max(img.width || 1024, img.height || 1024));
+  const w = Math.max(1, Math.round((img.width || 1024) * scale));
+  const h = Math.max(1, Math.round((img.height || 1024) * scale));
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -210,9 +210,6 @@ function createLuminanceMap(sourceTexture) {
   return tex;
 }
 
-/**
- * Finds the 4 nearest control landmarks and normalized Gaussian RBF weights for a point in meters.
- */
 function computeRbf4Weights(px, py, pz) {
   const bestIdx = [0, 0, 0, 0];
   const bestD2 = [Infinity, Infinity, Infinity, Infinity];
@@ -254,11 +251,12 @@ export class SuitManager {
     this.originalHeadMap = null;
     this.grayscaleHeadMap = null;
 
-    // Shared GPU shader uniforms updated smoothly at 60-120 FPS
     this.uniforms = {
       uJawOpen: { value: 0.0 },
       uAspectFit: { value: new THREE.Vector2(1.0, 1.0) },
       uConform: { value: 0.90 },
+      uHeadCoverage: { value: 1.08 },
+      uNeckCounterMat: { value: new THREE.Matrix3() },
       uSquintLeft: { value: 0.0 },
       uSquintRight: { value: 0.0 },
       uBrowRaise: { value: 0.0 },
@@ -272,11 +270,20 @@ export class SuitManager {
       this.fabricBumpTexture = createSpandexBumpTexture();
     }
 
+    const renderOrders = {
+      HEAD: 1,
+      WEBS: 2,
+      S_OUT: 3,
+      EYES: 4,
+      S_INNER: 5
+    };
+
     model.traverse((child) => {
       if (!child.isMesh) return;
       const name = child.name.toUpperCase();
 
       child.material = child.material.clone();
+      child.renderOrder = renderOrders[name] ?? 2;
       this.meshes.set(name, child);
 
       const isEyeAssembly = name === 'S_OUT' || name === 'S_INNER' || name === 'EYES';
@@ -287,6 +294,8 @@ export class SuitManager {
         this.grayscaleHeadMap = createLuminanceMap(this.originalHeadMap);
         child.material = this.upgradeHeadMaterial(child.material);
       } else if (name === 'WEBS') {
+        child.material.transparent = true;
+        child.material.depthWrite = true;
         this.attachClothMorphShader(child.material, 'WEBS', false);
       } else if (name === 'S_INNER') {
         this.prepareShutterAttribute(child.geometry);
@@ -309,7 +318,8 @@ export class SuitManager {
       sheen: 0.65,
       sheenColor: new THREE.Color(0xff8080),
       sheenRoughness: 0.65,
-      side: THREE.DoubleSide,
+      transparent: true,
+      side: THREE.FrontSide,
       depthTest: true,
       depthWrite: true
     });
@@ -317,10 +327,6 @@ export class SuitManager {
     return mat;
   }
 
-  /**
-   * Precomputes 4-nearest landmark RBF skinning attributes (aCtrlIdx, aCtrlWt) on GLB geometry.
-   * Eye assemblies translate rigidly per socket; HEAD/WEBS smoothly couple at the eye rim to stay sealed.
-   */
   prepareClothSkinning(geometry, isEyeAssembly = false) {
     const pos = geometry.attributes.position;
     if (!pos) return;
@@ -350,7 +356,6 @@ export class SuitManager {
       const my = gy * GLB_TO_METERS + GLB_OFFSET_Y;
       const mz = gz * GLB_TO_METERS + GLB_OFFSET_Z;
 
-      // Couple orbital rim vertices on HEAD/WEBS cleanly to the corresponding eye socket center
       const eyeC = mx < 0 ? CANON_EYE_LEFT : CANON_EYE_RIGHT;
       let lx = mx;
       let ly = my;
@@ -367,9 +372,8 @@ export class SuitManager {
 
       const rbf = computeRbf4Weights(lx, ly, lz);
 
-      // Smooth cranial & neck collar falloff so back skull and collar keep full 3D volume
       const fZ = THREE.MathUtils.smoothstep(mz, -0.042, 0.015);
-      const fBot = THREE.MathUtils.smoothstep(my, -0.115, -0.078);
+      const fBot = THREE.MathUtils.smoothstep(my, -0.105, -0.072);
       const fTop = 1.0 - THREE.MathUtils.smoothstep(my, 0.085, 0.125);
       const falloff = fZ * fBot * fTop;
 
@@ -383,9 +387,6 @@ export class SuitManager {
     geometry.setAttribute('aCtrlWt', new THREE.BufferAttribute(ctrlWt, 4));
   }
 
-  /**
-   * Computes curved eye-centerline closure targets and lip weights for S_INNER.
-   */
   prepareShutterAttribute(geometry) {
     const pos = geometry.attributes.position;
     const uv = geometry.attributes.uv;
@@ -465,18 +466,22 @@ export class SuitManager {
   }
 
   /**
-   * Attaches unified GPU vertex-shader morphing (aspect fit, 32-point RBF cloth conforming,
-   * fallback jaw flex when conform is dialed down, and optional S_INNER shutter squint).
+   * Unified GPU vertex/fragment shader:
+   * - Cranial/temple/occiput volume envelope covering hairline, ears, and back of skull
+   * - Neck mannequin-flare trim + adaptive cervical counter-rotation + soft collar fade
+   * - 32-point RBF face cloth skinning + aspect fit + shutter squint
    */
   attachClothMorphShader(material, meshTag, hasShutter = false) {
     const uniforms = this.uniforms;
     const isClothMesh = meshTag === 'HEAD' || meshTag === 'WEBS';
 
-    material.customProgramCacheKey = () => `spidey_cloth_v3_${meshTag}`;
+    material.customProgramCacheKey = () => `spidey_cloth_v4_${meshTag}`;
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uJawOpen = uniforms.uJawOpen;
       shader.uniforms.uAspectFit = uniforms.uAspectFit;
       shader.uniforms.uConform = uniforms.uConform;
+      shader.uniforms.uHeadCoverage = uniforms.uHeadCoverage;
+      shader.uniforms.uNeckCounterMat = uniforms.uNeckCounterMat;
       shader.uniforms.uCtrlDelta = uniforms.uCtrlDelta;
       if (hasShutter) {
         shader.uniforms.uSquintLeft = uniforms.uSquintLeft;
@@ -491,9 +496,12 @@ export class SuitManager {
           attribute vec4 aCtrlIdx;
           attribute vec4 aCtrlWt;
           ${hasShutter ? 'attribute vec3 aShutterData;' : ''}
+          ${isClothMesh ? 'varying float vNeckFade;' : ''}
           uniform float uJawOpen;
           uniform vec2 uAspectFit;
           uniform float uConform;
+          uniform float uHeadCoverage;
+          uniform mat3 uNeckCounterMat;
           uniform vec3 uCtrlDelta[32];
           ${hasShutter ? `
           uniform float uSquintLeft;
@@ -504,6 +512,9 @@ export class SuitManager {
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
+          float origY = transformed.y;
+          ${isClothMesh ? 'vNeckFade = smoothstep(0.35, 0.49, origY);' : ''}
+
           ${hasShutter ? `
           float shSide = step(0.0, transformed.x);
           float shSquint = clamp(mix(uSquintLeft, uSquintRight, shSide) - uBrowRaise * 0.12, -0.08, 0.92);
@@ -518,6 +529,29 @@ export class SuitManager {
           transformed.x *= mix(1.0, uAspectFit.x, headMask);
           transformed.y = 1.15 + (transformed.y - 1.15) * mix(1.0, uAspectFit.y, headMask);
 
+          ${isClothMesh ? `
+          // 1. Smooth radial cranial/temple/occiput expansion over hair while keeping S_OUT/face clean
+          float cov = clamp(uHeadCoverage, 0.75, 1.45);
+          vec3 skullCenter = vec3(0.0, 1.24, -0.02);
+          vec3 radDir = transformed - skullCenter;
+          vec3 radUnit = radDir / max(0.001, length(radDir));
+
+          // Crown upward dome & upper-temple width above the eye frames (origY > 1.48 never shifts eye tips)
+          float crownGrowW = smoothstep(1.42, 1.74, origY) * (1.0 - smoothstep(0.32, 0.52, transformed.z));
+          float upperTempleW = smoothstep(1.48, 1.72, origY) * (1.0 - smoothstep(0.25, 0.46, transformed.z));
+          // Temple/ear width & back-of-head occiput depth strictly behind S_OUT (z < 0.15)
+          float sideBackGrowW = (1.0 - smoothstep(-0.14, 0.15, transformed.z)) * smoothstep(0.66, 1.00, origY);
+
+          transformed.x += radUnit.x * 0.130 * cov * max(sideBackGrowW, upperTempleW * 0.72);
+          transformed.y += max(0.0, radUnit.y) * 0.135 * cov * crownGrowW;
+          transformed.z += min(0.0, radUnit.z) * 0.185 * cov * sideBackGrowW;
+
+          // 2. Trim wide rigid mannequin bust flare on lower neck (y < 0.62) into a snug neck sleeve
+          float flareTrimW = 1.0 - smoothstep(0.40, 0.62, origY);
+          transformed.x *= mix(1.0, 0.78, flareTrimW);
+          transformed.z = mix(transformed.z, transformed.z * 0.80 + 0.03, flareTrimW);
+          ` : ''}
+
           vec3 clothDisp =
             uCtrlDelta[int(aCtrlIdx.x)] * aCtrlWt.x +
             uCtrlDelta[int(aCtrlIdx.y)] * aCtrlWt.y +
@@ -526,18 +560,42 @@ export class SuitManager {
           transformed += clothDisp * (uConform * ${METERS_TO_GLB.toFixed(6)});
 
           ${isClothMesh ? `
-          // Blend fallback jaw drop smoothly when Cloth Conform is below 1.0
           float jawFallback = max(0.0, 1.0 - uConform * 0.90);
           if (jawFallback > 0.001 && uJawOpen > 0.001) {
-            float jawUpper = 1.0 - smoothstep(0.64, 0.98, transformed.y);
-            float jawLower = smoothstep(0.35, 0.56, transformed.y);
+            float jawUpper = 1.0 - smoothstep(0.64, 0.98, origY);
+            float jawLower = smoothstep(0.35, 0.56, origY);
             float jawFront = smoothstep(-0.15, 0.28, transformed.z);
             float jawW = jawUpper * jawLower * jawFront * jawFallback;
             transformed.y -= uJawOpen * 0.085 * jawW;
             transformed.z -= uJawOpen * 0.022 * jawW;
           }
+
+          // 3. Adaptive cervical neck bend (counter-rotates neck base back toward upright torso)
+          float neckBendW = 1.0 - smoothstep(0.36, 0.66, origY);
+          if (neckBendW > 0.001) {
+            vec3 neckPivot = vec3(0.0, 0.64, -0.05);
+            vec3 pNeck = transformed - neckPivot;
+            vec3 pBent = (uNeckCounterMat * pNeck) + neckPivot;
+            transformed = mix(transformed, pBent, neckBendW);
+          }
           ` : ''}`
         );
+
+      if (isClothMesh) {
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying float vNeckFade;`
+          )
+          .replace(
+            '#include <dithering_fragment>',
+            `#include <dithering_fragment>
+            // Subtle edge shadow + smooth collar fade into user's real neck/shirt
+            gl_FragColor.rgb *= mix(0.62, 1.0, vNeckFade);
+            gl_FragColor.a *= vNeckFade;`
+          );
+      }
     };
   }
 
@@ -547,6 +605,8 @@ export class SuitManager {
     aspectX = 1,
     aspectY = 1,
     clothConform = 0.90,
+    headCoverage = 1.08,
+    neckCounterMat = null,
     ctrlDeltas = null,
     squintLeft = 0,
     squintRight = 0,
@@ -555,6 +615,10 @@ export class SuitManager {
     this.uniforms.uJawOpen.value = jawFlex ? jawOpen : 0.0;
     this.uniforms.uAspectFit.value.set(aspectX, aspectY);
     this.uniforms.uConform.value = clothConform;
+    this.uniforms.uHeadCoverage.value = headCoverage;
+    if (neckCounterMat) {
+      this.uniforms.uNeckCounterMat.value.copy(neckCounterMat);
+    }
     this.uniforms.uSquintLeft.value = squintLeft;
     this.uniforms.uSquintRight.value = squintRight;
     this.uniforms.uBrowRaise.value = browRaise;

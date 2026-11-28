@@ -67,6 +67,7 @@ export class UIController {
     this.sliderOffsetY = document.getElementById('sliderOffsetY');
     this.sliderOffsetZ = document.getElementById('sliderOffsetZ');
     this.sliderClothConform = document.getElementById('sliderClothConform');
+    this.sliderHeadCoverage = document.getElementById('sliderHeadCoverage');
     this.sliderFov = document.getElementById('sliderFov');
     this.sliderSquint = document.getElementById('sliderSquint');
 
@@ -74,6 +75,7 @@ export class UIController {
     this.valOffsetY = document.getElementById('valOffsetY');
     this.valOffsetZ = document.getElementById('valOffsetZ');
     this.valClothConform = document.getElementById('valClothConform');
+    this.valHeadCoverage = document.getElementById('valHeadCoverage');
     this.valFov = document.getElementById('valFov');
     this.valSquint = document.getElementById('valSquint');
 
@@ -160,6 +162,12 @@ export class UIController {
       const v = parseFloat(e.target.value);
       this.app.maskRenderer.calibration.clothConform = v;
       if (this.valClothConform) this.valClothConform.textContent = `${Math.round(v * 100)}%`;
+    });
+
+    this.sliderHeadCoverage?.addEventListener('input', (e) => {
+      const v = parseFloat(e.target.value);
+      this.app.maskRenderer.calibration.headCoverage = v;
+      if (this.valHeadCoverage) this.valHeadCoverage.textContent = `${Math.round(v * 100)}%`;
     });
 
     this.sliderFov?.addEventListener('input', (e) => {
@@ -251,23 +259,26 @@ export class UIController {
       offsetY: 0.0,
       offsetZ: 0.0,
       clothConform: 0.90,
+      headCoverage: 1.08,
       squintSensitivity: 1.15,
       jawFlex: true
     };
-    this.app.maskRenderer.setFov(52);
+    this.app.maskRenderer.setFov(62);
 
     if (this.sliderScale) this.sliderScale.value = '1.00';
     if (this.sliderOffsetY) this.sliderOffsetY.value = '0.00';
     if (this.sliderOffsetZ) this.sliderOffsetZ.value = '0.00';
     if (this.sliderClothConform) this.sliderClothConform.value = '0.90';
-    if (this.sliderFov) this.sliderFov.value = '52';
+    if (this.sliderHeadCoverage) this.sliderHeadCoverage.value = '1.08';
+    if (this.sliderFov) this.sliderFov.value = '62';
     if (this.sliderSquint) this.sliderSquint.value = '1.15';
 
     if (this.valScale) this.valScale.textContent = '100%';
     if (this.valOffsetY) this.valOffsetY.textContent = '0.00';
     if (this.valOffsetZ) this.valOffsetZ.textContent = '0.00';
     if (this.valClothConform) this.valClothConform.textContent = '90%';
-    if (this.valFov) this.valFov.textContent = '52°';
+    if (this.valHeadCoverage) this.valHeadCoverage.textContent = '108%';
+    if (this.valFov) this.valFov.textContent = '62°';
     if (this.valSquint) this.valSquint.textContent = '1.15x';
     if (this.toggleJawFlex) this.toggleJawFlex.checked = true;
   }
